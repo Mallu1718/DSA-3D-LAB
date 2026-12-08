@@ -592,6 +592,4794 @@ const Hero3DViewport = ({ activeMode, onSelectMode, onLaunchDemo }) => {
 };
 
 // ============================================================================
+// SHARED THREE.JS LOADER HOOK FOR ALL 3D LAB SIMULATORS
+// ============================================================================
+const useThreeEngine = () => {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    const loadScript = (src) =>
+      new Promise((resolve, reject) => {
+        const existing = document.querySelector(`script[src="${src}"]`);
+        if (existing) {
+          if (existing.dataset.loaded === 'true') return resolve();
+          existing.addEventListener('load', () => resolve());
+          return;
+        }
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.onload = () => {
+          s.dataset.loaded = 'true';
+          resolve();
+        };
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+
+    (async () => {
+      try {
+        if (!window.THREE) {
+          await loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js');
+        }
+        if (window.THREE && !window.THREE.OrbitControls) {
+          await loadScript(
+            'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'
+          );
+        }
+        setReady(true);
+      } catch (err) {
+        console.error('Three.js load error:', err);
+      }
+    })();
+  }, []);
+
+  return ready;
+};
+
+// ============================================================================
+// MODULE 02: REAL 3D STACK SIMULATOR (LIFO + Custom Capacity 1..50 + C Code)
+// ============================================================================
+const Stack3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const [capacity, setCapacity] = useState(8);
+  const [showCustomCap, setShowCustomCap] = useState(false);
+  const [customCapInput, setCustomCapInput] = useState('12');
+  const [stack, setStack] = useState([15, 32, 47]);
+  const [inputValue, setInputValue] = useState('64');
+  const [highlightIdx, setHighlightIdx] = useState(null);
+  const [lastOperation, setLastOperation] = useState('INIT [15, 32, 47]');
+  const [statusMsg, setStatusMsg] = useState({
+    type: 'info',
+    text: 'Stack initialized with 3 elements. TOP pointer at index 2.'
+  });
+  const [algoSteps, setAlgoSteps] = useState([
+    '1. Allocate array stack[MAX] and initialize TOP = -1.',
+    '2. Initialized sample elements: [15, 32, 47] -> TOP = 2.'
+  ]);
+  const [executionLog, setExecutionLog] = useState([
+    '[INIT] Stack created (capacity = 8, size = 3, TOP = 2).'
+  ]);
+  const [simSpeed, setSimSpeed] = useState(1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [displayQueue, setDisplayQueue] = useState([]);
+  const [activeTab, setActiveTab] = useState('sandbox');
+
+  const topIndex = stack.length - 1;
+  const remainingSlots = Math.max(0, capacity - stack.length);
+  const utilization = capacity > 0 ? Math.round((stack.length / capacity) * 100) : 0;
+
+  const pushLog = (msg) => {
+    const t = new Date().toLocaleTimeString([], { hour12: false });
+    setExecutionLog((prev) => [...prev.slice(-8), `[${t}] ${msg}`]);
+  };
+
+  // Sequential DISPLAY playback
+  useEffect(() => {
+    if (!isPlaying || displayQueue.length === 0) return;
+    const delay = Math.max(250, 650 / simSpeed);
+    const timer = setTimeout(() => {
+      const [nextIdx, ...rest] = displayQueue;
+      setHighlightIdx(nextIdx);
+      setStatusMsg({
+        type: 'info',
+        text: `DISPLAY: Inspecting stack[${nextIdx}] = ${stack[nextIdx]} (${
+          nextIdx === topIndex ? 'TOP' : nextIdx === 0 ? 'BOTTOM' : 'MIDDLE'
+        }).`
+      });
+      if (rest.length === 0) {
+        setTimeout(() => {
+          setHighlightIdx(null);
+          setIsPlaying(false);
+          setStatusMsg({
+            type: 'success',
+            text: `DISPLAY Complete (TOP → BOTTOM): [${[...stack].reverse().join(', ')}].`
+          });
+        }, delay);
+      }
+      setDisplayQueue(rest);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isPlaying, displayQueue, simSpeed, stack, topIndex]);
+
+  const handleApplyCapacity = (newCap) => {
+    const parsed = Number(newCap);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+      setStatusMsg({
+        type: 'error',
+        text: 'Invalid Capacity: Enter an integer between 1 and 50.'
+      });
+      return;
+    }
+    if (parsed < stack.length) {
+      setStatusMsg({
+        type: 'warning',
+        text: `Cannot set capacity to ${parsed}: Stack currently holds ${stack.length} elements. Pop elements first.`
+      });
+      return;
+    }
+    setCapacity(parsed);
+    setLastOperation(`SET_CAPACITY(${parsed})`);
+    setStatusMsg({
+      type: 'success',
+      text: `Maximum stack capacity updated to ${parsed} slots (${parsed - stack.length} available).`
+    });
+    pushLog(`CAPACITY: Updated max capacity to ${parsed}.`);
+  };
+
+  const handlePush = () => {
+    setIsPlaying(false);
+    const trimmed = String(inputValue).trim();
+    const num = Number(trimmed);
+    if (trimmed === '' || !Number.isFinite(num)) {
+      setStatusMsg({ type: 'error', text: 'Invalid Input: Enter a valid numeric value to PUSH.' });
+      return;
+    }
+    if (stack.length >= capacity) {
+      setLastOperation('PUSH -> OVERFLOW');
+      setAlgoSteps([
+        `1. Check overflow: TOP (${topIndex}) == capacity - 1 (${capacity - 1}) -> TRUE.`,
+        '2. Abort insertion and raise STACK OVERFLOW exception.'
+      ]);
+      setStatusMsg({
+        type: 'error',
+        text: `STACK OVERFLOW! Cannot push ${num}; stack reached maximum capacity (${capacity}).`
+      });
+      pushLog(`OVERFLOW: Rejected PUSH(${num}) at capacity ${capacity}.`);
+      return;
+    }
+
+    const nextStack = [...stack, num];
+    const nextTop = nextStack.length - 1;
+    setStack(nextStack);
+    setHighlightIdx(nextTop);
+    setLastOperation(`PUSH(${num})`);
+    setAlgoSteps([
+      `1. Check overflow: size (${stack.length}) < capacity (${capacity}) -> OK.`,
+      `2. Increment TOP: ${topIndex} -> ${nextTop}.`,
+      `3. Store stack[${nextTop}] = ${num}.`
+    ]);
+    setStatusMsg({
+      type: 'success',
+      text: `Pushed ${num} onto stack at index ${nextTop}. New size: ${nextStack.length}/${capacity}.`
+    });
+    pushLog(`PUSH(${num}): TOP = ${nextTop}, Size = ${nextStack.length}/${capacity}.`);
+    setInputValue(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightIdx(null), Math.max(450, 900 / simSpeed));
+  };
+
+  const handlePop = () => {
+    setIsPlaying(false);
+    if (stack.length === 0) {
+      setLastOperation('POP -> UNDERFLOW');
+      setAlgoSteps([
+        '1. Check underflow: TOP == -1 -> TRUE.',
+        '2. Abort removal and raise STACK UNDERFLOW exception.'
+      ]);
+      setStatusMsg({
+        type: 'error',
+        text: 'STACK UNDERFLOW! Cannot pop from an empty stack (TOP = -1).'
+      });
+      pushLog('UNDERFLOW: Rejected POP() on empty stack.');
+      return;
+    }
+
+    const removed = stack[topIndex];
+    const nextStack = stack.slice(0, -1);
+    const nextTop = nextStack.length - 1;
+    setStack(nextStack);
+    setHighlightIdx(nextTop >= 0 ? nextTop : null);
+    setLastOperation(`POP() -> ${removed}`);
+    setAlgoSteps([
+      `1. Check underflow: TOP (${topIndex}) >= 0 -> OK.`,
+      `2. Read value stack[${topIndex}] = ${removed}.`,
+      `3. Decrement TOP: ${topIndex} -> ${nextTop}.`
+    ]);
+    setStatusMsg({
+      type: 'success',
+      text: `Popped ${removed} from index ${topIndex}. New TOP: ${nextTop}.`
+    });
+    pushLog(`POP() -> ${removed}: TOP = ${nextTop}, Size = ${nextStack.length}/${capacity}.`);
+    setTimeout(() => setHighlightIdx(null), Math.max(450, 850 / simSpeed));
+  };
+
+  const handlePeek = () => {
+    setIsPlaying(false);
+    if (stack.length === 0) {
+      setStatusMsg({ type: 'warning', text: 'Stack is empty (TOP = -1). Nothing to PEEK.' });
+      return;
+    }
+    const topVal = stack[topIndex];
+    setHighlightIdx(topIndex);
+    setLastOperation(`PEEK() -> ${topVal}`);
+    setAlgoSteps([
+      `1. Verify stack is non-empty: TOP = ${topIndex}.`,
+      `2. Return stack[${topIndex}] = ${topVal} without modifying TOP.`
+    ]);
+    setStatusMsg({
+      type: 'info',
+      text: `PEEK: Top element is ${topVal} at index ${topIndex} (O(1) time).`
+    });
+    pushLog(`PEEK() -> ${topVal} at TOP index ${topIndex}.`);
+    setTimeout(() => setHighlightIdx(null), Math.max(600, 1100 / simSpeed));
+  };
+
+  const handleDisplay = () => {
+    if (stack.length === 0) {
+      setStatusMsg({ type: 'warning', text: 'Stack is empty. Nothing to display.' });
+      return;
+    }
+    const indicesTopToBottom = [];
+    for (let i = stack.length - 1; i >= 0; i--) indicesTopToBottom.push(i);
+    setLastOperation('DISPLAY (TOP → BOTTOM)');
+    setAlgoSteps([
+      `1. Start pointer i = TOP (${topIndex}).`,
+      '2. Traverse down to i = 0 printing stack[i].'
+    ]);
+    setDisplayQueue(indicesTopToBottom);
+    setIsPlaying(true);
+    pushLog(`DISPLAY: Traversing ${stack.length} elements from TOP to BOTTOM.`);
+  };
+
+  const handleReset = () => {
+    setIsPlaying(false);
+    setDisplayQueue([]);
+    setStack([]);
+    setHighlightIdx(null);
+    setLastOperation('RESET');
+    setAlgoSteps([
+      '1. Clear stack array.',
+      '2. Reset TOP = -1 and size = 0.'
+    ]);
+    setStatusMsg({ type: 'info', text: 'Stack cleared. TOP reset to -1.' });
+    setExecutionLog(['[RESET] Stack cleared (TOP = -1, size = 0).']);
+  };
+
+  // Three.js 3D Vertical Stack Renderer
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const stackSceneRef = useRef({ stack, capacity, highlightIdx });
+
+  useEffect(() => {
+    stackSceneRef.current = { stack, capacity, highlightIdx };
+  }, [stack, capacity, highlightIdx]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 400;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(4.5, 3.2, 9.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.minDistance = 4;
+      controls.maxDistance = 45;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dirLight = new THREE.DirectionalLight(0x38bdf8, 1.5);
+    dirLight.position.set(6, 12, 8);
+    scene.add(dirLight);
+
+    const rimLight = new THREE.PointLight(0xa855f7, 1.7, 30);
+    rimLight.position.set(-6, 4, 6);
+    scene.add(rimLight);
+
+    const stackGroup = new THREE.Group();
+    scene.add(stackGroup);
+
+    const createCubeLabel = (val, idx, isTop) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(5, 10, 24, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 236, 108, 18);
+      ctx.fill();
+      ctx.strokeStyle = isTop ? '#22d3ee' : '#818cf8';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.fillStyle = isTop ? '#22d3ee' : '#94a3b8';
+      ctx.font = 'bold 20px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(isTop ? `IDX ${idx} • TOP` : `IDX ${idx}`, 128, 40);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 46px sans-serif';
+      ctx.fillText(String(val), 128, 94);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const clock = new THREE.Clock();
+
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const elapsed = clock.getElapsedTime();
+      const { stack: curStack, capacity: curCap, highlightIdx: curHi } = stackSceneRef.current;
+
+      const stepH = curCap > 12 ? 0.55 : 0.78;
+      const totalH = curCap * stepH;
+      const baseY = -totalH / 2 + stepH / 2;
+      const desiredZ = Math.max(9.2, curCap * 0.72 + 4.5);
+      camera.position.lerp(new THREE.Vector3(4.6, 1.8, desiredZ), 0.08);
+      if (controls) controls.target.lerp(new THREE.Vector3(0, 0, 0), 0.1);
+
+      const sig = JSON.stringify({ curStack, curCap, curHi });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (stackGroup.children.length > 0) {
+          stackGroup.remove(stackGroup.children[0]);
+        }
+
+        // Base Pedestal
+        const base = new THREE.Mesh(
+          new THREE.BoxGeometry(3.2, 0.22, 2.4),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.25 })
+        );
+        base.position.set(0, baseY - stepH * 0.65, 0);
+        stackGroup.add(base);
+
+        // Empty Ghost Slots + Active Cubes
+        const visibleSlots = Math.min(curCap, 50);
+        for (let i = 0; i < visibleSlots; i++) {
+          const y = baseY + i * stepH;
+          if (i < curStack.length) {
+            const isTop = i === curStack.length - 1;
+            const isHighlighted = i === curHi;
+            const colorHex = isHighlighted ? 0xf59e0b : isTop ? 0x06b6d4 : 0x6366f1;
+
+            const boxGeo = new THREE.BoxGeometry(2.3, stepH * 0.82, 1.6);
+            const cube = new THREE.Mesh(
+              boxGeo,
+              new THREE.MeshStandardMaterial({
+                color: colorHex,
+                emissive: colorHex,
+                emissiveIntensity: isHighlighted ? 0.65 : isTop ? 0.45 : 0.24,
+                roughness: 0.22,
+                metalness: 0.72
+              })
+            );
+            cube.position.set(0, y, 0);
+            stackGroup.add(cube);
+
+            const edges = new THREE.LineSegments(
+              new THREE.EdgesGeometry(boxGeo),
+              new THREE.LineBasicMaterial({ color: isTop ? 0x67e8f9 : 0xa5b4fc })
+            );
+            edges.position.set(0, y, 0);
+            stackGroup.add(edges);
+
+            const sprite = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: createCubeLabel(curStack[i], i, isTop),
+                transparent: true
+              })
+            );
+            sprite.scale.set(1.75, 0.86, 1);
+            sprite.position.set(2.15, y, 0);
+            stackGroup.add(sprite);
+
+            if (isTop) {
+              const arrow = new THREE.Mesh(
+                new THREE.ConeGeometry(0.24, 0.55, 16),
+                new THREE.MeshBasicMaterial({ color: 0x22d3ee })
+              );
+              arrow.rotation.z = -Math.PI / 2;
+              arrow.position.set(-1.75, y, 0);
+              arrow.userData = { isTopArrow: true, baseX: -1.75 };
+              stackGroup.add(arrow);
+            }
+          } else {
+            const slotGeo = new THREE.BoxGeometry(2.26, stepH * 0.78, 1.56);
+            const wire = new THREE.LineSegments(
+              new THREE.EdgesGeometry(slotGeo),
+              new THREE.LineBasicMaterial({
+                color: 0x334155,
+                transparent: true,
+                opacity: 0.5
+              })
+            );
+            wire.position.set(0, y, 0);
+            stackGroup.add(wire);
+          }
+        }
+      }
+
+      stackGroup.children.forEach((child) => {
+        if (child.userData?.isTopArrow) {
+          child.position.x = child.userData.baseX + Math.sin(elapsed * 4.5) * 0.14;
+        }
+      });
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const cStackCode = `#include <stdio.h>
+#define MAX ${capacity}
+
+int stack[MAX];
+int top = -1;
+
+void push(int val) {
+    if (top == MAX - 1) {
+        printf("STACK OVERFLOW\\n");
+        return;
+    }
+    stack[++top] = val;
+    printf("Pushed %d (TOP = %d)\\n", val, top);
+}
+
+int pop() {
+    if (top == -1) {
+        printf("STACK UNDERFLOW\\n");
+        return -1;
+    }
+    return stack[top--];
+}
+
+int peek() {
+    if (top == -1) return -1;
+    return stack[top];
+}
+
+void display() {
+    if (top == -1) { printf("Stack is empty\\n"); return; }
+    for (int i = top; i >= 0; i--) printf("%d ", stack[i]);
+    printf("\\n");
+}
+
+int main() {
+    push(15); push(32); push(47);
+    display();
+    printf("Top: %d\\n", peek());
+    printf("Popped: %d\\n", pop());
+    return 0;
+}`;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 02</span>
+              <span>/</span>
+              <span className="text-cyan-400">{topic.category} • LIFO</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 shadow-lg shadow-emerald-500/10'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300 hover:border-cyan-500/50 hover:text-white'
+          }`}
+        >
+          {progress === 100 ? (
+            <>
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              Mastered (100%)
+            </>
+          ) : (
+            <>
+              <Circle className="w-4 h-4 text-slate-400" />
+              Mark Complete ({progress}%)
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Main Split Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="relative rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden flex flex-col justify-between shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                  TOP = {topIndex}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300">
+                  SIZE = {stack.length}/{capacity}
+                </span>
+              </div>
+              <div className="text-slate-400">
+                Utilization: <strong className="text-cyan-400">{utilization}%</strong> ({remainingSlots} free)
+              </div>
+            </div>
+
+            <div
+              ref={mountRef}
+              className="w-full h-[350px] sm:h-[400px] cursor-grab active:cursor-grabbing"
+            />
+
+            <div className="px-4 pb-3">
+              <div
+                className={`px-3.5 py-2 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                  statusMsg.type === 'error'
+                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                    : statusMsg.type === 'warning'
+                    ? 'bg-amber-500/10 border-amber-500/35 text-amber-300'
+                    : statusMsg.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                    : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+                }`}
+              >
+                <span>{statusMsg.text}</span>
+                <span className="font-mono text-[11px] text-slate-400 shrink-0">{lastOperation}</span>
+              </div>
+            </div>
+
+            {/* Stack Operations + Capacity Selector */}
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handlePush()}
+                  placeholder="Val"
+                  className="w-20 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 focus:border-cyan-400 font-mono text-white outline-none"
+                />
+                <button
+                  onClick={handlePush}
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold transition"
+                >
+                  PUSH
+                </button>
+                <button
+                  onClick={handlePop}
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-semibold transition"
+                >
+                  POP
+                </button>
+                <button
+                  onClick={handlePeek}
+                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition"
+                >
+                  PEEK
+                </button>
+                <button
+                  onClick={handleDisplay}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition"
+                >
+                  DISPLAY
+                </button>
+                <button
+                  onClick={handleReset}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition"
+                >
+                  RESET
+                </button>
+              </div>
+
+              {/* Custom Capacity Selector (4, 6, 8, 10, 15, 20 + Custom 1..50) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-slate-400">Max Capacity:</span>
+                  {[4, 6, 8, 10, 15, 20].map((capOpt) => (
+                    <button
+                      key={capOpt}
+                      onClick={() => {
+                        setShowCustomCap(false);
+                        handleApplyCapacity(capOpt);
+                      }}
+                      className={`px-2 py-1 rounded-lg font-mono border transition ${
+                        !showCustomCap && capacity === capOpt
+                          ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-300 font-bold'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {capOpt}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setShowCustomCap((p) => !p)}
+                    className={`px-2.5 py-1 rounded-lg border font-medium transition ${
+                      showCustomCap
+                        ? 'bg-purple-500/20 border-purple-400/50 text-purple-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Custom
+                  </button>
+                  {showCustomCap && (
+                    <div className="flex items-center gap-1 ml-1">
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={customCapInput}
+                        onChange={(e) => setCustomCapInput(e.target.value)}
+                        className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-purple-500/40 font-mono text-white outline-none"
+                      />
+                      <button
+                        onClick={() => handleApplyCapacity(customCapInput)}
+                        className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-semibold"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setIsPlaying((p) => !p)}
+                    disabled={displayQueue.length === 0}
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40"
+                  >
+                    {isPlaying ? 'Pause' : 'Resume'}
+                  </button>
+                  {[0.5, 1, 2].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => setSimSpeed(spd)}
+                      className={`px-2 py-0.5 rounded font-mono ${
+                        simSpeed === spd ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Execution Log */}
+          <div className="rounded-2xl bg-slate-950/90 border border-slate-800/90 p-4 font-mono text-xs">
+            <div className="text-cyan-400 flex items-center gap-1.5 mb-2">
+              <Terminal className="w-3.5 h-3.5" />
+              STACK EXECUTION TELEMETRY LOG
+            </div>
+            <div className="space-y-1 text-slate-300 max-h-28 overflow-y-auto">
+              {executionLog.map((entry, idx) => (
+                <div key={idx} className="truncate">
+                  <span className="text-cyan-400 mr-2">&gt;</span>
+                  {entry}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Right 4 Cols */}
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">TOP Index</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">{topIndex}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Current Size</div>
+                    <div className="text-base font-mono font-bold text-purple-400">
+                      {stack.length} / {capacity}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Remaining Slots</div>
+                    <div className="text-base font-mono font-bold text-emerald-400">
+                      {remainingSlots}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Utilization</div>
+                    <div className="text-base font-mono font-bold text-amber-400">
+                      {utilization}%
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Time Complexity</div>
+                    <div className="font-mono font-semibold text-emerald-400">
+                      {topic.timeComplexity}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Space Complexity</div>
+                    <div className="font-mono font-semibold text-indigo-400">
+                      {topic.spaceComplexity}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
+                  <div className="text-[11px] font-mono text-cyan-400">ALGORITHM EXECUTION STEPS</div>
+                  {algoSteps.map((s, idx) => (
+                    <div key={idx} className="text-slate-300 font-mono text-[11px]">
+                      {s}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
+                  <div className="text-[11px] font-mono text-slate-400 mb-1">
+                    STACK ARRAY (BOTTOM → TOP):
+                  </div>
+                  <div className="font-mono text-cyan-300">
+                    [{stack.length === 0 ? 'EMPTY' : stack.join(', ')}]
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25">
+                  <h4 className="font-semibold text-cyan-300 mb-1">LIFO Principle</h4>
+                  <p>
+                    A <strong>Stack</strong> is a linear abstract data type following{' '}
+                    <strong>Last-In, First-Out (LIFO)</strong> order. All insertions (PUSH) and deletions (POP) happen strictly at the <code>TOP</code> pointer in <strong>O(1)</strong> time.
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
+                  <h4 className="font-semibold text-purple-300 mb-1">Engineering Applications</h4>
+                  <ul className="list-disc pl-4 text-slate-400 space-y-1">
+                    <li>Function call stack frames & recursion unwinding</li>
+                    <li>Infix-to-Postfix conversion & expression evaluation</li>
+                    <li>Undo/Redo history buffers & browser navigation</li>
+                    <li>Depth-First Search (DFS) & syntax bracket matching</li>
+                  </ul>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+                {cStackCode}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Next / Prev Navigation */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 hover:border-indigo-500/40 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 hover:border-cyan-500/40 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 03: REAL 3D LINEAR QUEUE SIMULATOR (FIFO Array + Custom Capacity)
+// ============================================================================
+const Queue3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const [capacity, setCapacity] = useState(8);
+  const [customCapInput, setCustomCapInput] = useState('12');
+  const [showCustomCap, setShowCustomCap] = useState(false);
+  const [slots, setSlots] = useState(() => {
+    const arr = Array(8).fill(null);
+    arr[0] = 10;
+    arr[1] = 24;
+    arr[2] = 38;
+    return arr;
+  });
+  const [front, setFront] = useState(0);
+  const [rear, setRear] = useState(2);
+  const [inputVal, setInputVal] = useState('52');
+  const [highlightSlot, setHighlightSlot] = useState(null);
+  const [lastOp, setLastOp] = useState('INIT [10, 24, 38]');
+  const [statusMsg, setStatusMsg] = useState({
+    type: 'info',
+    text: 'Linear Queue initialized: FRONT = 0, REAR = 2, Size = 3.'
+  });
+  const [executionLog, setExecutionLog] = useState([
+    '[INIT] Linear Queue ready (capacity = 8, FRONT = 0, REAR = 2).'
+  ]);
+  const [simSpeed, setSimSpeed] = useState(1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [displayQueue, setDisplayQueue] = useState([]);
+  const [activeTab, setActiveTab] = useState('sandbox');
+
+  const size = front === -1 || front > rear ? 0 : rear - front + 1;
+  const remainingRearSlots = rear === -1 ? capacity : Math.max(0, capacity - 1 - rear);
+  const utilization = capacity > 0 ? Math.round((size / capacity) * 100) : 0;
+
+  const pushLog = (msg) => {
+    const t = new Date().toLocaleTimeString([], { hour12: false });
+    setExecutionLog((prev) => [...prev.slice(-8), `[${t}] ${msg}`]);
+  };
+
+  useEffect(() => {
+    if (!isPlaying || displayQueue.length === 0) return;
+    const delay = Math.max(250, 650 / simSpeed);
+    const timer = setTimeout(() => {
+      const [idx, ...rest] = displayQueue;
+      setHighlightSlot(idx);
+      setStatusMsg({
+        type: 'info',
+        text: `DISPLAY: queue[${idx}] = ${slots[idx]} (${
+          idx === front ? 'FRONT' : idx === rear ? 'REAR' : 'ACTIVE'
+        }).`
+      });
+      if (rest.length === 0) {
+        setTimeout(() => {
+          setHighlightSlot(null);
+          setIsPlaying(false);
+        }, delay);
+      }
+      setDisplayQueue(rest);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isPlaying, displayQueue, simSpeed, slots, front, rear]);
+
+  const handleApplyCapacity = (newCap) => {
+    const parsed = Number(newCap);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+      setStatusMsg({ type: 'error', text: 'Invalid Capacity: Enter an integer between 1 and 50.' });
+      return;
+    }
+    if (rear >= parsed) {
+      setStatusMsg({
+        type: 'warning',
+        text: `Cannot shrink capacity to ${parsed}: Active REAR index is ${rear}. Reset or choose larger capacity.`
+      });
+      return;
+    }
+    const nextSlots = Array(parsed).fill(null);
+    for (let i = 0; i < Math.min(slots.length, parsed); i++) {
+      nextSlots[i] = slots[i];
+    }
+    setSlots(nextSlots);
+    setCapacity(parsed);
+    setStatusMsg({ type: 'success', text: `Queue capacity updated to ${parsed}.` });
+    pushLog(`CAPACITY: Set linear queue capacity to ${parsed}.`);
+  };
+
+  const handleEnqueue = () => {
+    setIsPlaying(false);
+    const trimmed = String(inputVal).trim();
+    const num = Number(trimmed);
+    if (trimmed === '' || !Number.isFinite(num)) {
+      setStatusMsg({ type: 'error', text: 'Invalid Input: Enter a numeric value to ENQUEUE.' });
+      return;
+    }
+    if (rear === capacity - 1) {
+      setLastOp('ENQUEUE -> OVERFLOW');
+      setStatusMsg({
+        type: 'error',
+        text:
+          front > 0
+            ? `LINEAR QUEUE EXHAUSTED! REAR reached ${capacity - 1} (${front} freed front slots cannot be reused in a linear array).`
+            : `QUEUE OVERFLOW! REAR reached capacity limit (${capacity - 1}).`
+      });
+      pushLog(`OVERFLOW: Rejected ENQUEUE(${num}) at REAR = ${rear}.`);
+      return;
+    }
+
+    const nextFront = front === -1 ? 0 : front;
+    const nextRear = rear + 1;
+    const nextSlots = [...slots];
+    nextSlots[nextRear] = num;
+    setSlots(nextSlots);
+    setFront(nextFront);
+    setRear(nextRear);
+    setHighlightSlot(nextRear);
+    setLastOp(`ENQUEUE(${num})`);
+    setStatusMsg({
+      type: 'success',
+      text: `Enqueued ${num} at REAR = ${nextRear}. FRONT = ${nextFront}, Size = ${nextRear - nextFront + 1}.`
+    });
+    pushLog(`ENQUEUE(${num}): FRONT = ${nextFront}, REAR = ${nextRear}.`);
+    setInputVal(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightSlot(null), 650);
+  };
+
+  const handleDequeue = () => {
+    setIsPlaying(false);
+    if (front === -1 || front > rear) {
+      setLastOp('DEQUEUE -> UNDERFLOW');
+      setStatusMsg({ type: 'error', text: 'QUEUE UNDERFLOW! Queue is empty.' });
+      pushLog('UNDERFLOW: Rejected DEQUEUE() on empty queue.');
+      return;
+    }
+
+    const removed = slots[front];
+    const nextSlots = [...slots];
+    nextSlots[front] = null;
+    const nextFront = front + 1;
+    setSlots(nextSlots);
+    setFront(nextFront);
+    setHighlightSlot(nextFront <= rear ? nextFront : null);
+    setLastOp(`DEQUEUE() -> ${removed}`);
+    setStatusMsg({
+      type: 'success',
+      text:
+        nextFront > rear
+          ? `Dequeued ${removed}. Queue is now empty (FRONT = ${nextFront} > REAR = ${rear}).`
+          : `Dequeued ${removed} from FRONT. New FRONT = ${nextFront}, REAR = ${rear}.`
+    });
+    pushLog(`DEQUEUE() -> ${removed}: FRONT = ${nextFront}, REAR = ${rear}.`);
+    setTimeout(() => setHighlightSlot(null), 650);
+  };
+
+  const handlePeek = () => {
+    setIsPlaying(false);
+    if (size === 0) {
+      setStatusMsg({ type: 'warning', text: 'Queue is empty. Nothing at FRONT to peek.' });
+      return;
+    }
+    setHighlightSlot(front);
+    setLastOp(`PEEK() -> ${slots[front]}`);
+    setStatusMsg({ type: 'info', text: `PEEK: FRONT element is ${slots[front]} at index ${front}.` });
+    pushLog(`PEEK() -> ${slots[front]} at FRONT = ${front}.`);
+    setTimeout(() => setHighlightSlot(null), 850);
+  };
+
+  const handleDisplay = () => {
+    if (size === 0) {
+      setStatusMsg({ type: 'warning', text: 'Queue is empty.' });
+      return;
+    }
+    const order = [];
+    for (let i = front; i <= rear; i++) order.push(i);
+    setDisplayQueue(order);
+    setIsPlaying(true);
+    setLastOp('DISPLAY (FRONT → REAR)');
+  };
+
+  const handleReset = () => {
+    setIsPlaying(false);
+    setDisplayQueue([]);
+    setSlots(Array(capacity).fill(null));
+    setFront(-1);
+    setRear(-1);
+    setHighlightSlot(null);
+    setLastOp('RESET');
+    setStatusMsg({ type: 'info', text: 'Linear Queue reset: FRONT = -1, REAR = -1.' });
+    setExecutionLog(['[RESET] Linear Queue cleared (FRONT = -1, REAR = -1).']);
+  };
+
+  // Three.js Horizontal 3D Queue Scene
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const queueSceneRef = useRef({ slots, capacity, front, rear, highlightSlot });
+
+  useEffect(() => {
+    queueSceneRef.current = { slots, capacity, front, rear, highlightSlot };
+  }, [slots, capacity, front, rear, highlightSlot]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 400;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 3.6, 11.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0x38bdf8, 1.5);
+    dir.position.set(5, 10, 8);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const makeBadge = (text, tag, color) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 220;
+      canvas.height = 120;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(6, 11, 25, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 200, 100, 16);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.font = 'bold 18px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(tag, 110, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 42px sans-serif';
+      ctx.fillText(String(text), 110, 88);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { slots: s, capacity: cap, front: f, rear: r, highlightSlot: hi } = queueSceneRef.current;
+      const spacing = cap > 12 ? 1.1 : 1.45;
+      const startX = -((cap - 1) * spacing) / 2;
+      camera.position.lerp(new THREE.Vector3(0, 3.4, Math.max(11.2, cap * 1.15 + 4)), 0.08);
+
+      const sig = JSON.stringify({ s, cap, f, r, hi });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        const track = new THREE.Mesh(
+          new THREE.BoxGeometry(cap * spacing + 0.8, 0.16, 1.9),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.75, roughness: 0.3 })
+        );
+        track.position.set(0, -0.7, 0);
+        group.add(track);
+
+        for (let i = 0; i < cap; i++) {
+          const x = startX + i * spacing;
+          const active = f !== -1 && i >= f && i <= r && s[i] !== null;
+          const retired = f > 0 && i < f;
+
+          if (active) {
+            const isFront = i === f;
+            const isRear = i === r;
+            const hex = i === hi ? 0xf59e0b : isFront ? 0x06b6d4 : isRear ? 0xa855f7 : 0x3b82f6;
+            const cube = new THREE.Mesh(
+              new THREE.BoxGeometry(spacing * 0.8, 1.1, 1.2),
+              new THREE.MeshStandardMaterial({
+                color: hex,
+                emissive: hex,
+                emissiveIntensity: 0.38,
+                roughness: 0.25,
+                metalness: 0.7
+              })
+            );
+            cube.position.set(x, 0, 0);
+            group.add(cube);
+
+            const tag = isFront && isRear ? 'FRONT/REAR' : isFront ? 'FRONT' : isRear ? 'REAR' : `IDX ${i}`;
+            const badgeColor = isFront ? '#22d3ee' : isRear ? '#c084fc' : '#60a5fa';
+            const sprite = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: makeBadge(s[i], tag, badgeColor),
+                transparent: true
+              })
+            );
+            sprite.scale.set(1.3, 0.72, 1);
+            sprite.position.set(x, 1.18, 0);
+            group.add(sprite);
+          } else {
+            const wire = new THREE.LineSegments(
+              new THREE.EdgesGeometry(new THREE.BoxGeometry(spacing * 0.78, 1.05, 1.15)),
+              new THREE.LineBasicMaterial({
+                color: retired ? 0x7f1d1d : 0x334155,
+                transparent: true,
+                opacity: 0.55
+              })
+            );
+            wire.position.set(x, 0, 0);
+            group.add(wire);
+          }
+        }
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const cQueueCode = `#include <stdio.h>
+#define MAX ${capacity}
+
+int queue[MAX];
+int front = -1, rear = -1;
+
+void enqueue(int val) {
+    if (rear == MAX - 1) { printf("QUEUE OVERFLOW\\n"); return; }
+    if (front == -1) front = 0;
+    queue[++rear] = val;
+}
+
+int dequeue() {
+    if (front == -1 || front > rear) { printf("QUEUE UNDERFLOW\\n"); return -1; }
+    return queue[front++];
+}
+
+int main() {
+    enqueue(10); enqueue(24); enqueue(38);
+    printf("Dequeued: %d\\n", dequeue());
+    return 0;
+}`;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 03</span>
+              <span>/</span>
+              <span className="text-blue-400">{topic.category} • FIFO</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300 hover:border-cyan-500/50'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                  FRONT = {front}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300">
+                  REAR = {rear}
+                </span>
+              </div>
+              <span className="text-slate-400">
+                Size: <strong className="text-white">{size}</strong>/{capacity} ({utilization}%)
+              </span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[350px] sm:h-[400px] cursor-grab active:cursor-grabbing" />
+
+            <div className="px-4 pb-3">
+              <div
+                className={`px-3.5 py-2 rounded-xl border text-xs font-medium flex items-center justify-between ${
+                  statusMsg.type === 'error'
+                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                    : statusMsg.type === 'warning'
+                    ? 'bg-amber-500/10 border-amber-500/35 text-amber-300'
+                    : statusMsg.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                    : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+                }`}
+              >
+                <span>{statusMsg.text}</span>
+                <span className="font-mono text-[11px] text-slate-400">{lastOp}</span>
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  value={inputVal}
+                  onChange={(e) => setInputVal(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleEnqueue()}
+                  className="w-20 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white outline-none"
+                />
+                <button
+                  onClick={handleEnqueue}
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-semibold"
+                >
+                  ENQUEUE
+                </button>
+                <button
+                  onClick={handleDequeue}
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 text-white font-semibold"
+                >
+                  DEQUEUE
+                </button>
+                <button
+                  onClick={handlePeek}
+                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold"
+                >
+                  PEEK
+                </button>
+                <button
+                  onClick={handleDisplay}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white font-semibold"
+                >
+                  DISPLAY
+                </button>
+                <button
+                  onClick={handleReset}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 font-semibold"
+                >
+                  RESET
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-slate-400">Capacity:</span>
+                  {[4, 6, 8, 10, 15, 20].map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => {
+                        setShowCustomCap(false);
+                        handleApplyCapacity(c);
+                      }}
+                      className={`px-2 py-1 rounded-lg font-mono border ${
+                        !showCustomCap && capacity === c
+                          ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-300 font-bold'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setShowCustomCap((p) => !p)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300"
+                  >
+                    Custom
+                  </button>
+                  {showCustomCap && (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={customCapInput}
+                        onChange={(e) => setCustomCapInput(e.target.value)}
+                        className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-purple-500/40 font-mono text-white"
+                      />
+                      <button
+                        onClick={() => handleApplyCapacity(customCapInput)}
+                        className="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-semibold"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-500">Speed:</span>
+                  {[0.5, 1, 2].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => setSimSpeed(spd)}
+                      className={`px-2 py-0.5 rounded font-mono ${
+                        simSpeed === spd ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-slate-950/90 border border-slate-800/90 p-4 font-mono text-xs">
+            <div className="text-blue-400 flex items-center gap-1.5 mb-2">
+              <Terminal className="w-3.5 h-3.5" />
+              QUEUE EXECUTION LOG
+            </div>
+            <div className="space-y-1 text-slate-300 max-h-28 overflow-y-auto">
+              {executionLog.map((entry, idx) => (
+                <div key={idx} className="truncate">
+                  <span className="text-blue-400 mr-2">&gt;</span>
+                  {entry}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">FRONT Index</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">{front}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">REAR Index</div>
+                    <div className="text-base font-mono font-bold text-purple-400">{rear}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Current Size</div>
+                    <div className="text-base font-mono font-bold text-white">
+                      {size} / {capacity}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Rear Free Slots</div>
+                    <div className="text-base font-mono font-bold text-emerald-400">
+                      {remainingRearSlots}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Time Complexity</div>
+                    <div className="font-mono font-semibold text-emerald-400">{topic.timeComplexity}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Space Complexity</div>
+                    <div className="font-mono font-semibold text-indigo-400">{topic.spaceComplexity}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/25">
+                  <h4 className="font-semibold text-blue-300 mb-1">FIFO Ordering</h4>
+                  <p>
+                    Elements enter at <strong>REAR</strong> (Enqueue) and exit from <strong>FRONT</strong> (Dequeue) in strict First-In, First-Out order.
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
+                  <h4 className="font-semibold text-cyan-300 mb-1">Linear Array Exhaustion</h4>
+                  <p className="text-slate-400">
+                    In a non-circular linear array, incrementing <code>FRONT</code> leaves retired slots at the start until <code>REAR == MAX - 1</code>.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+                {cQueueCode}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 04: REAL 3D SINGLY LINKED LIST SIMULATOR (True Node References)
+// ============================================================================
+const SinglyLinkedList3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const nextNodeId = useRef(1);
+  const buildInitialList = () => {
+    nextNodeId.current = 1;
+    const n1 = { id: nextNodeId.current++, data: 12, next: null };
+    const n2 = { id: nextNodeId.current++, data: 27, next: null };
+    const n3 = { id: nextNodeId.current++, data: 41, next: null };
+    const n4 = { id: nextNodeId.current++, data: 58, next: null };
+    n1.next = n2;
+    n2.next = n3;
+    n3.next = n4;
+    return n1;
+  };
+
+  const [head, setHead] = useState(() => buildInitialList());
+  const [valInput, setValInput] = useState('73');
+  const [posInput, setPosInput] = useState('2');
+  const [searchInput, setSearchInput] = useState('41');
+  const [highlightId, setHighlightId] = useState(null);
+  const [selectedId, setSelectedId] = useState(1);
+  const [statusMsg, setStatusMsg] = useState({
+    type: 'info',
+    text: 'Singly Linked List initialized with 4 heap nodes: 12 → 27 → 41 → 58 → NULL.'
+  });
+  const [executionLog, setExecutionLog] = useState([
+    '[INIT] Linked 4 nodes via next pointers (HEAD = 12, TAIL = 58).'
+  ]);
+  const [simSpeed, setSimSpeed] = useState(1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [stepFrames, setStepFrames] = useState([]);
+  const [stepIdx, setStepIdx] = useState(-1);
+  const [activeTab, setActiveTab] = useState('sandbox');
+
+  // Convert linked node chain into flat snapshot for rendering & telemetry
+  const nodesArray = useMemo(() => {
+    const out = [];
+    let curr = head;
+    const seen = new Set();
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      out.push({
+        id: curr.id,
+        data: curr.data,
+        nextId: curr.next ? curr.next.id : null,
+        nextData: curr.next ? curr.next.data : null
+      });
+      curr = curr.next;
+    }
+    return out;
+  }, [head]);
+
+  const cloneList = (h) => {
+    if (!h) return null;
+    const newHead = { id: h.id, data: h.data, next: null };
+    let src = h.next;
+    let dst = newHead;
+    while (src) {
+      dst.next = { id: src.id, data: src.data, next: null };
+      dst = dst.next;
+      src = src.next;
+    }
+    return newHead;
+  };
+
+  const pushLog = (msg) => {
+    const t = new Date().toLocaleTimeString([], { hour12: false });
+    setExecutionLog((prev) => [...prev.slice(-8), `[${t}] ${msg}`]);
+  };
+
+  useEffect(() => {
+    if (!isPlaying || stepFrames.length === 0) return;
+    const delay = Math.max(260, 680 / simSpeed);
+    const timer = setTimeout(() => {
+      if (stepIdx + 1 < stepFrames.length) {
+        const next = stepIdx + 1;
+        setStepIdx(next);
+        setHighlightId(stepFrames[next].id);
+        setStatusMsg({ type: stepFrames[next].type || 'info', text: stepFrames[next].text });
+      } else {
+        setIsPlaying(false);
+        setHighlightId(null);
+      }
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isPlaying, stepIdx, stepFrames, simSpeed]);
+
+  const startFrames = (frames) => {
+    setStepFrames(frames);
+    setStepIdx(0);
+    setHighlightId(frames[0]?.id ?? null);
+    setStatusMsg({ type: frames[0]?.type || 'info', text: frames[0]?.text || '' });
+    setIsPlaying(frames.length > 1);
+  };
+
+  const handleInsertBeginning = () => {
+    const val = Number(String(valInput).trim());
+    if (!Number.isFinite(val)) {
+      setStatusMsg({ type: 'error', text: 'Enter a valid numeric value.' });
+      return;
+    }
+    const newNode = { id: nextNodeId.current++, data: val, next: cloneList(head) };
+    setHead(newNode);
+    setSelectedId(newNode.id);
+    setHighlightId(newNode.id);
+    setStatusMsg({ type: 'success', text: `Inserted ${val} at HEAD (O(1) pointer update).` });
+    pushLog(`INSERT_BEG(${val}): New HEAD = ${val}.`);
+    setValInput(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightId(null), 650);
+  };
+
+  const handleInsertEnd = () => {
+    const val = Number(String(valInput).trim());
+    if (!Number.isFinite(val)) {
+      setStatusMsg({ type: 'error', text: 'Enter a valid numeric value.' });
+      return;
+    }
+    const newNode = { id: nextNodeId.current++, data: val, next: null };
+    if (!head) {
+      setHead(newNode);
+      setSelectedId(newNode.id);
+      setStatusMsg({ type: 'success', text: `Inserted ${val} as HEAD & TAIL.` });
+      pushLog(`INSERT_END(${val}): List was empty -> HEAD = ${val}.`);
+      return;
+    }
+    const copy = cloneList(head);
+    let curr = copy;
+    while (curr.next) curr = curr.next;
+    curr.next = newNode;
+    setHead(copy);
+    setSelectedId(newNode.id);
+    setHighlightId(newNode.id);
+    setStatusMsg({ type: 'success', text: `Appended ${val} at TAIL -> NULL.` });
+    pushLog(`INSERT_END(${val}): Linked after ${curr.data}.`);
+    setValInput(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightId(null), 650);
+  };
+
+  const handleInsertPosition = () => {
+    const val = Number(String(valInput).trim());
+    const pos = Number(String(posInput).trim());
+    if (!Number.isFinite(val) || !Number.isInteger(pos) || pos < 1 || pos > nodesArray.length + 1) {
+      setStatusMsg({
+        type: 'error',
+        text: `Invalid position. Enter 1 to ${nodesArray.length + 1}.`
+      });
+      return;
+    }
+    if (pos === 1) {
+      handleInsertBeginning();
+      return;
+    }
+    const copy = cloneList(head);
+    let curr = copy;
+    for (let i = 1; i < pos - 1 && curr; i++) curr = curr.next;
+    const newNode = { id: nextNodeId.current++, data: val, next: curr.next };
+    curr.next = newNode;
+    setHead(copy);
+    setSelectedId(newNode.id);
+    setHighlightId(newNode.id);
+    setStatusMsg({ type: 'success', text: `Inserted ${val} at 1-based position ${pos}.` });
+    pushLog(`INSERT_POS(${val}, pos=${pos}).`);
+    setTimeout(() => setHighlightId(null), 650);
+  };
+
+  const handleDeleteBeginning = () => {
+    if (!head) {
+      setStatusMsg({ type: 'error', text: 'List is empty. Nothing to delete.' });
+      return;
+    }
+    const removedVal = head.data;
+    const nextH = cloneList(head.next);
+    setHead(nextH);
+    setStatusMsg({ type: 'success', text: `Deleted HEAD node (${removedVal}).` });
+    pushLog(`DELETE_BEG() -> removed ${removedVal}.`);
+  };
+
+  const handleDeleteEnd = () => {
+    if (!head) {
+      setStatusMsg({ type: 'error', text: 'List is empty.' });
+      return;
+    }
+    if (!head.next) {
+      const removed = head.data;
+      setHead(null);
+      setStatusMsg({ type: 'success', text: `Deleted sole node (${removed}). List is now NULL.` });
+      pushLog(`DELETE_END() -> removed ${removed}.`);
+      return;
+    }
+    const copy = cloneList(head);
+    let curr = copy;
+    while (curr.next && curr.next.next) curr = curr.next;
+    const removed = curr.next.data;
+    curr.next = null;
+    setHead(copy);
+    setStatusMsg({ type: 'success', text: `Deleted TAIL node (${removed}).` });
+    pushLog(`DELETE_END() -> removed ${removed}.`);
+  };
+
+  const handleDeletePosition = () => {
+    const pos = Number(String(posInput).trim());
+    if (!head || !Number.isInteger(pos) || pos < 1 || pos > nodesArray.length) {
+      setStatusMsg({
+        type: 'error',
+        text: `Invalid delete position. Valid range: 1 to ${nodesArray.length}.`
+      });
+      return;
+    }
+    if (pos === 1) {
+      handleDeleteBeginning();
+      return;
+    }
+    const copy = cloneList(head);
+    let curr = copy;
+    for (let i = 1; i < pos - 1 && curr; i++) curr = curr.next;
+    const removed = curr.next.data;
+    curr.next = curr.next.next;
+    setHead(copy);
+    setStatusMsg({ type: 'success', text: `Deleted node (${removed}) at position ${pos}.` });
+    pushLog(`DELETE_POS(pos=${pos}) -> removed ${removed}.`);
+  };
+
+  const handleSearch = () => {
+    const target = Number(String(searchInput).trim());
+    if (!Number.isFinite(target)) {
+      setStatusMsg({ type: 'error', text: 'Enter a numeric search value.' });
+      return;
+    }
+    if (!head) {
+      setStatusMsg({ type: 'warning', text: 'List is empty.' });
+      return;
+    }
+    const frames = [];
+    let curr = head;
+    let pos = 1;
+    while (curr) {
+      if (curr.data === target) {
+        frames.push({
+          id: curr.id,
+          type: 'success',
+          text: `FOUND ${target} at position ${pos}!`
+        });
+        startFrames(frames);
+        pushLog(`SEARCH(${target}): Found at position ${pos}.`);
+        return;
+      }
+      frames.push({
+        id: curr.id,
+        type: 'info',
+        text: `Visiting pos ${pos}: ${curr.data} != ${target} -> follow next pointer.`
+      });
+      curr = curr.next;
+      pos += 1;
+    }
+    frames.push({ id: null, type: 'error', text: `Value ${target} NOT FOUND in linked list.` });
+    startFrames(frames);
+    pushLog(`SEARCH(${target}): NOT FOUND.`);
+  };
+
+  const handleTraverse = () => {
+    if (!head) {
+      setStatusMsg({ type: 'warning', text: 'List is empty.' });
+      return;
+    }
+    const frames = nodesArray.map((n, i) => ({
+      id: n.id,
+      type: i === nodesArray.length - 1 ? 'success' : 'info',
+      text: `Traversing node #${i + 1}: data = ${n.data} -> next = ${n.nextData ?? 'NULL'}`
+    }));
+    startFrames(frames);
+    pushLog(`TRAVERSE: ${nodesArray.map((n) => n.data).join(' -> ')} -> NULL.`);
+  };
+
+  const handleReverse = () => {
+    if (!head || !head.next) {
+      setStatusMsg({ type: 'info', text: 'List has 0 or 1 node; reversal leaves structure unchanged.' });
+      return;
+    }
+    let prev = null;
+    let curr = cloneList(head);
+    while (curr) {
+      const nxt = curr.next;
+      curr.next = prev;
+      prev = curr;
+      curr = nxt;
+    }
+    setHead(prev);
+    setHighlightId(prev.id);
+    setStatusMsg({
+      type: 'success',
+      text: `Reversed all next pointers iteratively. New HEAD = ${prev.data}.`
+    });
+    pushLog(`REVERSE(): Reversed pointers -> new HEAD = ${prev.data}.`);
+    setTimeout(() => setHighlightId(null), 650);
+  };
+
+  const handleReset = () => {
+    setIsPlaying(false);
+    const fresh = buildInitialList();
+    setHead(fresh);
+    setHighlightId(null);
+    setStatusMsg({ type: 'info', text: 'Reset Singly Linked List to 12 → 27 → 41 → 58 → NULL.' });
+    setExecutionLog(['[RESET] Restored initial 4-node linked list.']);
+  };
+
+  // Three.js Horizontal Node Chain
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const sllRef = useRef({ nodesArray, highlightId, selectedId });
+
+  useEffect(() => {
+    sllRef.current = { nodesArray, highlightId, selectedId };
+  }, [nodesArray, highlightId, selectedId]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 390;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 2.2, 11.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0x38bdf8, 1.5);
+    dir.position.set(5, 10, 8);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const makeNodeTexture = (data, isHead, isTail) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(6, 11, 25, 0.94)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 236, 108, 18);
+      ctx.fill();
+      ctx.strokeStyle = isHead ? '#22d3ee' : isTail ? '#c084fc' : '#818cf8';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 18px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(isHead ? 'HEAD NODE' : isTail ? 'TAIL -> NULL' : 'DATA | NEXT', 128, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 46px sans-serif';
+      ctx.fillText(String(data), 128, 92);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { nodesArray: list, highlightId: hi, selectedId: sel } = sllRef.current;
+      const spacing = 2.65;
+      const startX = -((Math.max(1, list.length) - 1) * spacing) / 2;
+      camera.position.lerp(new THREE.Vector3(0, 2.0, Math.max(10.5, list.length * 2.1 + 4)), 0.08);
+
+      const sig = JSON.stringify({ list, hi, sel });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        list.forEach((node, idx) => {
+          const x = startX + idx * spacing;
+          const isHead = idx === 0;
+          const isTail = idx === list.length - 1;
+          const hex = node.id === hi ? 0xf59e0b : isHead ? 0x06b6d4 : 0x6366f1;
+
+          const block = new THREE.Mesh(
+            new THREE.BoxGeometry(1.65, 1.0, 1.0),
+            new THREE.MeshStandardMaterial({
+              color: hex,
+              emissive: hex,
+              emissiveIntensity: 0.36,
+              roughness: 0.25,
+              metalness: 0.72
+            })
+          );
+          block.position.set(x, 0, 0);
+          group.add(block);
+
+          const sprite = new THREE.Sprite(
+            new THREE.SpriteMaterial({
+              map: makeNodeTexture(node.data, isHead, isTail),
+              transparent: true
+            })
+          );
+          sprite.scale.set(1.75, 0.88, 1);
+          sprite.position.set(x, 1.15, 0);
+          group.add(sprite);
+
+          if (!isTail) {
+            const shaft = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.05, 0.05, 0.85, 10),
+              new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+            );
+            shaft.rotation.z = Math.PI / 2;
+            shaft.position.set(x + 1.28, 0, 0);
+            group.add(shaft);
+
+            const tip = new THREE.Mesh(
+              new THREE.ConeGeometry(0.16, 0.32, 12),
+              new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+            );
+            tip.rotation.z = -Math.PI / 2;
+            tip.position.set(x + 1.72, 0, 0);
+            group.add(tip);
+          }
+        });
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const cSllCode = `#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct Node {
+    int data;
+    struct Node* next;
+} Node;
+
+Node* createNode(int val) {
+    Node* n = (Node*)malloc(sizeof(Node));
+    n->data = val;
+    n->next = NULL;
+    return n;
+}
+
+Node* reverse(Node* head) {
+    Node *prev = NULL, *curr = head, *next = NULL;
+    while (curr != NULL) {
+        next = curr->next;
+        curr->next = prev;
+        prev = curr;
+        curr = next;
+    }
+    return prev;
+}
+
+int main() {
+    Node* head = createNode(12);
+    head->next = createNode(27);
+    head->next->next = createNode(41);
+    head = reverse(head);
+    printf("New HEAD: %d\\n", head->data);
+    return 0;
+}`;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 04</span>
+              <span>/</span>
+              <span className="text-indigo-400">{topic.category}</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <span className="text-cyan-300">
+                HEAD: <strong>{nodesArray[0]?.data ?? 'NULL'}</strong> → TAIL:{' '}
+                <strong>{nodesArray[nodesArray.length - 1]?.data ?? 'NULL'}</strong>
+              </span>
+              <span className="text-slate-400">Nodes: {nodesArray.length}</span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[340px] sm:h-[390px] cursor-grab active:cursor-grabbing" />
+
+            <div className="px-4 pb-3">
+              <div className="px-3.5 py-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-200 text-xs">
+                {statusMsg.text}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  value={valInput}
+                  onChange={(e) => setValInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleInsertBeginning} className="px-2.5 py-1.5 rounded-xl bg-cyan-600 text-white font-semibold">
+                  Insert Beg
+                </button>
+                <button onClick={handleInsertEnd} className="px-2.5 py-1.5 rounded-xl bg-blue-600 text-white font-semibold">
+                  Insert End
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  value={posInput}
+                  onChange={(e) => setPosInput(e.target.value)}
+                  className="w-14 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                  title="1-based Position"
+                />
+                <button onClick={handleInsertPosition} className="px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold">
+                  Insert Pos
+                </button>
+                <button onClick={handleDeleteBeginning} className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold">
+                  Del Beg
+                </button>
+                <button onClick={handleDeleteEnd} className="px-2.5 py-1.5 rounded-xl bg-pink-600 text-white font-semibold">
+                  Del End
+                </button>
+                <button onClick={handleDeletePosition} className="px-2.5 py-1.5 rounded-xl bg-rose-800 text-white font-semibold">
+                  Del Pos
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-white"
+                  />
+                  <button onClick={handleSearch} className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold">
+                    Search
+                  </button>
+                  <button onClick={handleTraverse} className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold">
+                    Traverse
+                  </button>
+                  <button onClick={handleReverse} className="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-semibold">
+                    Reverse
+                  </button>
+                  <button onClick={handleReset} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 font-semibold">
+                    Reset
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {[0.5, 1, 2].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => setSimSpeed(spd)}
+                      className={`px-2 py-0.5 rounded font-mono ${
+                        simSpeed === spd ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-slate-950/90 border border-slate-800/90 p-4 font-mono text-xs">
+            <div className="text-indigo-400 flex items-center gap-1.5 mb-2">
+              <Terminal className="w-3.5 h-3.5" />
+              LINKED LIST POINTER LOG
+            </div>
+            <div className="space-y-1 text-slate-300 max-h-24 overflow-y-auto">
+              {executionLog.map((e, i) => (
+                <div key={i} className="truncate">&gt; {e}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">HEAD Node</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">
+                      {nodesArray[0]?.data ?? 'NULL'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">TAIL Node</div>
+                    <div className="text-base font-mono font-bold text-purple-400">
+                      {nodesArray[nodesArray.length - 1]?.data ?? 'NULL'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Node Count</div>
+                    <div className="text-base font-mono font-bold text-white">{nodesArray.length}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Time / Space</div>
+                    <div className="font-mono font-semibold text-emerald-400">
+                      {topic.timeComplexity} / {topic.spaceComplexity}
+                    </div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 font-mono text-cyan-300 break-words">
+                  {nodesArray.length === 0
+                    ? 'HEAD -> NULL'
+                    : `HEAD -> ${nodesArray.map((n) => `[${n.data}]`).join(' -> ')} -> NULL`}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/25">
+                  <h4 className="font-semibold text-indigo-300 mb-1">Dynamic Heap Nodes</h4>
+                  <p>
+                    Each node stores a data payload and a <code>next</code> memory pointer. Unlike contiguous arrays, insertion at <code>HEAD</code> runs in <strong>O(1)</strong> without shifting elements.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+                {cSllCode}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 05: REAL 3D CIRCULAR LINKED LIST SIMULATOR (TAIL.next === HEAD)
+// ============================================================================
+const CircularLinkedList3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const nextId = useRef(1);
+  const createCircularSample = () => {
+    nextId.current = 1;
+    const n1 = { id: nextId.current++, data: 10, next: null };
+    const n2 = { id: nextId.current++, data: 20, next: null };
+    const n3 = { id: nextId.current++, data: 30, next: null };
+    const n4 = { id: nextId.current++, data: 40, next: null };
+    n1.next = n2;
+    n2.next = n3;
+    n3.next = n4;
+    n4.next = n1; // TAIL.next -> HEAD invariant
+    return { head: n1, tail: n4 };
+  };
+
+  const [ring, setRing] = useState(() => createCircularSample());
+  const [valInput, setValInput] = useState('50');
+  const [posInput, setPosInput] = useState('2');
+  const [searchInput, setSearchInput] = useState('30');
+  const [highlightId, setHighlightId] = useState(null);
+  const [statusMsg, setStatusMsg] = useState({
+    type: 'info',
+    text: 'Circular Linked List active: TAIL (40).next points directly back to HEAD (10).'
+  });
+  const [executionLog, setExecutionLog] = useState([
+    '[INIT] Closed ring formed: 10 -> 20 -> 30 -> 40 -> (back to HEAD 10).'
+  ]);
+  const [activeTab, setActiveTab] = useState('sandbox');
+  const [simSpeed, setSimSpeed] = useState(1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [frames, setFrames] = useState([]);
+  const [frameIdx, setFrameIdx] = useState(-1);
+
+  const ringNodes = useMemo(() => {
+    if (!ring.head) return [];
+    const arr = [];
+    let curr = ring.head;
+    const visited = new Set();
+    while (curr && !visited.has(curr.id)) {
+      visited.add(curr.id);
+      arr.push({ id: curr.id, data: curr.data, nextData: curr.next ? curr.next.data : null });
+      curr = curr.next;
+    }
+    return arr;
+  }, [ring]);
+
+  const rebuildFromArray = (items) => {
+    if (!items || items.length === 0) return { head: null, tail: null };
+    const nodes = items.map((item) => ({ id: item.id, data: item.data, next: null }));
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].next = nodes[(i + 1) % nodes.length];
+    }
+    return { head: nodes[0], tail: nodes[nodes.length - 1] };
+  };
+
+  const pushLog = (msg) => {
+    const t = new Date().toLocaleTimeString([], { hour12: false });
+    setExecutionLog((prev) => [...prev.slice(-8), `[${t}] ${msg}`]);
+  };
+
+  useEffect(() => {
+    if (!isPlaying || frames.length === 0) return;
+    const delay = Math.max(260, 680 / simSpeed);
+    const timer = setTimeout(() => {
+      if (frameIdx + 1 < frames.length) {
+        const next = frameIdx + 1;
+        setFrameIdx(next);
+        setHighlightId(frames[next].id);
+        setStatusMsg({ type: frames[next].type || 'info', text: frames[next].text });
+      } else {
+        setIsPlaying(false);
+        setHighlightId(null);
+      }
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isPlaying, frameIdx, frames, simSpeed]);
+
+  const handleInsertBeg = () => {
+    const val = Number(String(valInput).trim());
+    if (!Number.isFinite(val)) return;
+    const nextList = [{ id: nextId.current++, data: val }, ...ringNodes];
+    const nextRing = rebuildFromArray(nextList);
+    setRing(nextRing);
+    setHighlightId(nextRing.head.id);
+    setStatusMsg({ type: 'success', text: `Inserted ${val} at HEAD; TAIL.next updated to ${val}.` });
+    pushLog(`INSERT_BEG(${val}): TAIL.next -> ${val}.`);
+    setValInput(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightId(null), 650);
+  };
+
+  const handleInsertEnd = () => {
+    const val = Number(String(valInput).trim());
+    if (!Number.isFinite(val)) return;
+    const nextList = [...ringNodes, { id: nextId.current++, data: val }];
+    const nextRing = rebuildFromArray(nextList);
+    setRing(nextRing);
+    setHighlightId(nextRing.tail.id);
+    setStatusMsg({ type: 'success', text: `Inserted ${val} as new TAIL -> HEAD (${nextRing.head.data}).` });
+    pushLog(`INSERT_END(${val}): New TAIL = ${val}.`);
+    setValInput(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightId(null), 650);
+  };
+
+  const handleInsertPos = () => {
+    const val = Number(String(valInput).trim());
+    const pos = Number(String(posInput).trim());
+    if (!Number.isFinite(val) || !Number.isInteger(pos) || pos < 1 || pos > ringNodes.length + 1) {
+      setStatusMsg({ type: 'error', text: `Position must be between 1 and ${ringNodes.length + 1}.` });
+      return;
+    }
+    const copy = [...ringNodes];
+    copy.splice(pos - 1, 0, { id: nextId.current++, data: val });
+    setRing(rebuildFromArray(copy));
+    setStatusMsg({ type: 'success', text: `Inserted ${val} at position ${pos} in ring.` });
+    pushLog(`INSERT_POS(${val}, pos=${pos}).`);
+  };
+
+  const handleDeleteBeg = () => {
+    if (ringNodes.length === 0) {
+      setStatusMsg({ type: 'error', text: 'Circular list is empty.' });
+      return;
+    }
+    const removed = ringNodes[0].data;
+    setRing(rebuildFromArray(ringNodes.slice(1)));
+    setStatusMsg({ type: 'success', text: `Deleted HEAD (${removed}); ring invariant preserved.` });
+    pushLog(`DELETE_BEG() -> removed ${removed}.`);
+  };
+
+  const handleDeleteEnd = () => {
+    if (ringNodes.length === 0) {
+      setStatusMsg({ type: 'error', text: 'Circular list is empty.' });
+      return;
+    }
+    const removed = ringNodes[ringNodes.length - 1].data;
+    setRing(rebuildFromArray(ringNodes.slice(0, -1)));
+    setStatusMsg({ type: 'success', text: `Deleted TAIL (${removed}); new TAIL points to HEAD.` });
+    pushLog(`DELETE_END() -> removed ${removed}.`);
+  };
+
+  const handleDeletePos = () => {
+    const pos = Number(String(posInput).trim());
+    if (ringNodes.length === 0 || !Number.isInteger(pos) || pos < 1 || pos > ringNodes.length) {
+      setStatusMsg({ type: 'error', text: `Valid position: 1 to ${ringNodes.length}.` });
+      return;
+    }
+    const removed = ringNodes[pos - 1].data;
+    const copy = [...ringNodes];
+    copy.splice(pos - 1, 1);
+    setRing(rebuildFromArray(copy));
+    setStatusMsg({ type: 'success', text: `Deleted ${removed} at position ${pos}.` });
+    pushLog(`DELETE_POS(pos=${pos}) -> removed ${removed}.`);
+  };
+
+  const handleSearch = () => {
+    const target = Number(String(searchInput).trim());
+    if (!Number.isFinite(target) || ringNodes.length === 0) return;
+    const seq = [];
+    for (let i = 0; i < ringNodes.length; i++) {
+      if (ringNodes[i].data === target) {
+        seq.push({ id: ringNodes[i].id, type: 'success', text: `Found ${target} at position ${i + 1}!` });
+        setFrames(seq);
+        setFrameIdx(0);
+        setHighlightId(seq[0].id);
+        setStatusMsg({ type: seq[0].type, text: seq[0].text });
+        setIsPlaying(seq.length > 1);
+        return;
+      }
+      seq.push({ id: ringNodes[i].id, type: 'info', text: `Checking ${ringNodes[i].data} != ${target}...` });
+    }
+    seq.push({ id: null, type: 'error', text: `${target} NOT FOUND after full cycle back to HEAD.` });
+    setFrames(seq);
+    setFrameIdx(0);
+    setHighlightId(seq[0].id);
+    setStatusMsg({ type: seq[0].type, text: seq[0].text });
+    setIsPlaying(true);
+  };
+
+  const handleTraverse = () => {
+    if (ringNodes.length === 0) return;
+    const seq = ringNodes.map((n, i) => ({
+      id: n.id,
+      type: i === ringNodes.length - 1 ? 'success' : 'info',
+      text: `Ring step ${i + 1}: ${n.data} -> next: ${n.nextData}${i === ringNodes.length - 1 ? ' (Back to HEAD)' : ''}`
+    }));
+    setFrames(seq);
+    setFrameIdx(0);
+    setHighlightId(seq[0].id);
+    setStatusMsg({ type: seq[0].type, text: seq[0].text });
+    setIsPlaying(seq.length > 1);
+  };
+
+  const handleReverse = () => {
+    if (ringNodes.length <= 1) return;
+    const reversed = [...ringNodes].reverse();
+    const nextRing = rebuildFromArray(reversed);
+    setRing(nextRing);
+    setStatusMsg({ type: 'success', text: `Reversed circular ring. New HEAD = ${nextRing.head.data}.` });
+    pushLog(`REVERSE(): Ring reversed -> HEAD = ${nextRing.head.data}.`);
+  };
+
+  const handleReset = () => {
+    setIsPlaying(false);
+    setRing(createCircularSample());
+    setHighlightId(null);
+    setStatusMsg({ type: 'info', text: 'Reset Circular Linked List to [10 → 20 → 30 → 40 → HEAD].' });
+  };
+
+  // Three.js 3D Circular Ring Scene
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const cllRef = useRef({ ringNodes, highlightId });
+
+  useEffect(() => {
+    cllRef.current = { ringNodes, highlightId };
+  }, [ringNodes, highlightId]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 390;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 6.2, 8.2);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0xc084fc, 1.5);
+    dir.position.set(5, 10, 8);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const makeRingLabel = (val, tag, color) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 220;
+      canvas.height = 120;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(6, 11, 25, 0.94)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 200, 100, 16);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.font = 'bold 18px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(tag, 110, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 42px sans-serif';
+      ctx.fillText(String(val), 110, 90);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { ringNodes: list, highlightId: hi } = cllRef.current;
+
+      const sig = JSON.stringify({ list, hi });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        const radius = Math.max(2.4, list.length * 0.48);
+        const guideTorus = new THREE.Mesh(
+          new THREE.TorusGeometry(radius, 0.04, 16, 72),
+          new THREE.MeshBasicMaterial({ color: 0xa855f7 })
+        );
+        guideTorus.rotation.x = Math.PI / 2;
+        group.add(guideTorus);
+
+        list.forEach((node, idx) => {
+          const angle = (idx / list.length) * Math.PI * 2 - Math.PI / 2;
+          const x = Math.cos(angle) * radius;
+          const z = Math.sin(angle) * radius;
+          const isHead = idx === 0;
+          const isTail = idx === list.length - 1;
+          const hex = node.id === hi ? 0xf59e0b : isHead ? 0x06b6d4 : isTail ? 0xd946ef : 0x6366f1;
+
+          const sphere = new THREE.Mesh(
+            new THREE.SphereGeometry(0.52, 24, 24),
+            new THREE.MeshStandardMaterial({
+              color: hex,
+              emissive: hex,
+              emissiveIntensity: 0.42,
+              roughness: 0.22,
+              metalness: 0.72
+            })
+          );
+          sphere.position.set(x, 0, z);
+          group.add(sphere);
+
+          const tag = isHead && isTail ? 'HEAD/TAIL' : isHead ? 'HEAD' : isTail ? 'TAIL->HEAD' : `NODE ${idx + 1}`;
+          const sprite = new THREE.Sprite(
+            new THREE.SpriteMaterial({
+              map: makeRingLabel(node.data, tag, isHead ? '#22d3ee' : isTail ? '#f0abfc' : '#818cf8'),
+              transparent: true
+            })
+          );
+          sprite.scale.set(1.5, 0.8, 1);
+          sprite.position.set(x, 1.05, z);
+          group.add(sprite);
+        });
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const cCircularCode = `#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct Node {
+    int data;
+    struct Node* next;
+} Node;
+
+void displayCircular(Node* head) {
+    if (!head) return;
+    Node* temp = head;
+    do {
+        printf("%d -> ", temp->data);
+        temp = temp->next;
+    } while (temp != head);
+    printf("(HEAD %d)\\n", head->data);
+}`;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 05</span>
+              <span>/</span>
+              <span className="text-purple-400">{topic.category} • Closed Ring</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <span className="text-purple-300">
+                INVARIANT: <strong>TAIL.next === HEAD</strong> ({ringNodes.length > 0 ? 'VERIFIED' : 'EMPTY'})
+              </span>
+              <span className="text-slate-400">Ring Size: {ringNodes.length}</span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[350px] sm:h-[390px] cursor-grab active:cursor-grabbing" />
+
+            <div className="px-4 pb-3">
+              <div className="px-3.5 py-2 rounded-xl border border-purple-500/30 bg-purple-500/10 text-purple-200 text-xs">
+                {statusMsg.text}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  value={valInput}
+                  onChange={(e) => setValInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleInsertBeg} className="px-2.5 py-1.5 rounded-xl bg-cyan-600 text-white font-semibold">
+                  Insert Beg
+                </button>
+                <button onClick={handleInsertEnd} className="px-2.5 py-1.5 rounded-xl bg-purple-600 text-white font-semibold">
+                  Insert End
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  value={posInput}
+                  onChange={(e) => setPosInput(e.target.value)}
+                  className="w-14 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleInsertPos} className="px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold">
+                  Insert Pos
+                </button>
+                <button onClick={handleDeleteBeg} className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold">
+                  Del Beg
+                </button>
+                <button onClick={handleDeleteEnd} className="px-2.5 py-1.5 rounded-xl bg-pink-600 text-white font-semibold">
+                  Del End
+                </button>
+                <button onClick={handleDeletePos} className="px-2.5 py-1.5 rounded-xl bg-rose-800 text-white font-semibold">
+                  Del Pos
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-white"
+                  />
+                  <button onClick={handleSearch} className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold">
+                    Search
+                  </button>
+                  <button onClick={handleTraverse} className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold">
+                    Traverse Ring
+                  </button>
+                  <button onClick={handleReverse} className="px-2.5 py-1 rounded-lg bg-fuchsia-600 text-white font-semibold">
+                    Reverse
+                  </button>
+                  <button onClick={handleReset} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 font-semibold">
+                    Reset
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  {[0.5, 1, 2].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => setSimSpeed(spd)}
+                      className={`px-2 py-0.5 rounded font-mono ${
+                        simSpeed === spd ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-slate-950/90 border border-slate-800/90 p-4 font-mono text-xs">
+            <div className="text-purple-400 flex items-center gap-1.5 mb-2">
+              <Terminal className="w-3.5 h-3.5" />
+              CIRCULAR RING TELEMETRY LOG
+            </div>
+            <div className="space-y-1 text-slate-300 max-h-24 overflow-y-auto">
+              {executionLog.map((e, i) => (
+                <div key={i} className="truncate">&gt; {e}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">HEAD</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">{ringNodes[0]?.data ?? 'NULL'}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">TAIL</div>
+                    <div className="text-base font-mono font-bold text-fuchsia-400">
+                      {ringNodes[ringNodes.length - 1]?.data ?? 'NULL'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Time Complexity</div>
+                    <div className="font-mono font-semibold text-emerald-400">{topic.timeComplexity}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Space Complexity</div>
+                    <div className="font-mono font-semibold text-indigo-400">{topic.spaceComplexity}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-purple-500/10 border border-purple-500/25">
+                  <h4 className="font-semibold text-purple-300 mb-1">Closed-Loop Topology</h4>
+                  <p>
+                    No node contains a <code>NULL</code> next pointer in a non-empty Circular Linked List; <code>TAIL-&gt;next</code> always wraps back to <code>HEAD</code>, ideal for round-robin CPU schedulers.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+                {cCircularCode}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 06: REAL 3D TOWER OF HANOI SIMULATOR (Recursive Solver + Manual Mode)
+// ============================================================================
+const TowerOfHanoi3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const [diskCount, setDiskCount] = useState(4);
+  const [customDisks, setCustomDisks] = useState('5');
+  const [rods, setRods] = useState({ A: [4, 3, 2, 1], B: [], C: [] });
+  const [moveList, setMoveList] = useState([]);
+  const [moveIndex, setMoveIndex] = useState(-1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [simSpeed, setSimSpeed] = useState(1);
+  const [manualSource, setManualSource] = useState(null);
+  const [manualMoves, setManualMoves] = useState(0);
+  const [statusMsg, setStatusMsg] = useState({
+    type: 'info',
+    text: '4 disks stacked on Rod A. Minimum optimal moves: 2⁴ - 1 = 15.'
+  });
+  const [executionLog, setExecutionLog] = useState([
+    '[INIT] Tower of Hanoi initialized with 4 disks on Source Rod A.'
+  ]);
+  const [activeTab, setActiveTab] = useState('sandbox');
+
+  const minOptimalMoves = Math.pow(2, diskCount) - 1;
+
+  const generateHanoiMoves = (n, src, aux, dst, depth = 1, acc = []) => {
+    if (n === 0) return acc;
+    generateHanoiMoves(n - 1, src, dst, aux, depth + 1, acc);
+    acc.push({ disk: n, from: src, to: dst, depth });
+    generateHanoiMoves(n - 1, aux, src, dst, depth + 1, acc);
+    return acc;
+  };
+
+  const resetPuzzleWithDisks = (n) => {
+    setIsPlaying(false);
+    const initialA = [];
+    for (let d = n; d >= 1; d--) initialA.push(d);
+    setDiskCount(n);
+    setRods({ A: initialA, B: [], C: [] });
+    setMoveList(generateHanoiMoves(n, 'A', 'B', 'C'));
+    setMoveIndex(-1);
+    setManualSource(null);
+    setManualMoves(0);
+    setStatusMsg({
+      type: 'info',
+      text: `Puzzle reset with ${n} disks on Rod A. Optimal moves required: ${Math.pow(2, n) - 1}.`
+    });
+    setExecutionLog([`[RESET] Initialized ${n} disks on Rod A (2^${n} - 1 = ${Math.pow(2, n) - 1} moves).`]);
+  };
+
+  useEffect(() => {
+    setMoveList(generateHanoiMoves(diskCount, 'A', 'B', 'C'));
+  }, []);
+
+  const applyMoveStep = (targetIdx) => {
+    const initialA = [];
+    for (let d = diskCount; d >= 1; d--) initialA.push(d);
+    const state = { A: initialA, B: [], C: [] };
+    for (let i = 0; i <= targetIdx; i++) {
+      const m = moveList[i];
+      if (!m) break;
+      const disk = state[m.from].pop();
+      state[m.to].push(disk);
+    }
+    setRods(state);
+    setMoveIndex(targetIdx);
+    if (targetIdx >= 0 && moveList[targetIdx]) {
+      const cur = moveList[targetIdx];
+      setStatusMsg({
+        type: targetIdx === moveList.length - 1 ? 'success' : 'info',
+        text: `Move ${targetIdx + 1}/${moveList.length}: Moved Disk ${cur.disk} from Rod ${cur.from} → Rod ${cur.to} (Recursion depth ${cur.depth}).`
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const delay = Math.max(220, 620 / simSpeed);
+    const timer = setTimeout(() => {
+      if (moveIndex + 1 < moveList.length) {
+        applyMoveStep(moveIndex + 1);
+      } else {
+        setIsPlaying(false);
+        setStatusMsg({
+          type: 'success',
+          text: `Solved Tower of Hanoi (${diskCount} disks) in ${moveList.length} optimal moves!`
+        });
+      }
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isPlaying, moveIndex, moveList, simSpeed, diskCount]);
+
+  const handleManualRodClick = (rodKey) => {
+    setIsPlaying(false);
+    if (!manualSource) {
+      if (rods[rodKey].length === 0) {
+        setStatusMsg({ type: 'warning', text: `Rod ${rodKey} is empty. Select a non-empty source rod.` });
+        return;
+      }
+      setManualSource(rodKey);
+      setStatusMsg({ type: 'info', text: `Selected source Rod ${rodKey} (top disk ${rods[rodKey][rods[rodKey].length - 1]}). Click destination rod.` });
+    } else {
+      if (manualSource === rodKey) {
+        setManualSource(null);
+        return;
+      }
+      const srcArr = [...rods[manualSource]];
+      const dstArr = [...rods[rodKey]];
+      const movingDisk = srcArr[srcArr.length - 1];
+      const topDst = dstArr[dstArr.length - 1];
+      if (topDst !== undefined && movingDisk > topDst) {
+        setStatusMsg({
+          type: 'error',
+          text: `INVALID MOVE! Cannot place larger Disk ${movingDisk} onto smaller Disk ${topDst}.`
+        });
+        setManualSource(null);
+        return;
+      }
+      srcArr.pop();
+      dstArr.push(movingDisk);
+      setRods({ ...rods, [manualSource]: srcArr, [rodKey]: dstArr });
+      setManualMoves((m) => m + 1);
+      setStatusMsg({
+        type: 'success',
+        text: `Manual Move #${manualMoves + 1}: Moved Disk ${movingDisk} (${manualSource} → ${rodKey}).`
+      });
+      setExecutionLog((prev) => [
+        ...prev.slice(-8),
+        `[MANUAL] Move #${manualMoves + 1}: Disk ${movingDisk} (${manualSource} -> ${rodKey}).`
+      ]);
+      setManualSource(null);
+    }
+  };
+
+  // Three.js 3D Tower of Hanoi Scene
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const hanoiRef = useRef({ rods, diskCount });
+
+  useEffect(() => {
+    hanoiRef.current = { rods, diskCount };
+  }, [rods, diskCount]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 390;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 4.5, 11.2);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0xfbbf24, 1.4);
+    dir.position.set(5, 12, 8);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const diskColors = [0x22d3ee, 0x3b82f6, 0x8b5cf6, 0xd946ef, 0xf59e0b, 0x10b981, 0xf43f5e, 0x6366f1, 0x14b8a6, 0xeab308];
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { rods: curRods, diskCount: totalD } = hanoiRef.current;
+      const sig = JSON.stringify({ curRods, totalD });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        const base = new THREE.Mesh(
+          new THREE.BoxGeometry(10.5, 0.28, 3.2),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.75, roughness: 0.3 })
+        );
+        base.position.set(0, -1.6, 0);
+        group.add(base);
+
+        const rodX = { A: -3.3, B: 0, C: 3.3 };
+        const rodHeight = Math.max(3.2, totalD * 0.38 + 0.8);
+
+        ['A', 'B', 'C'].forEach((key) => {
+          const peg = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.11, 0.11, rodHeight, 16),
+            new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.2 })
+          );
+          peg.position.set(rodX[key], -1.46 + rodHeight / 2, 0);
+          group.add(peg);
+
+          curRods[key].forEach((diskNum, stackIdx) => {
+            const radius = 0.42 + (diskNum / totalD) * 0.95;
+            const diskMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(radius, radius, 0.3, 28),
+              new THREE.MeshStandardMaterial({
+                color: diskColors[(diskNum - 1) % diskColors.length],
+                emissive: diskColors[(diskNum - 1) % diskColors.length],
+                emissiveIntensity: 0.32,
+                roughness: 0.22,
+                metalness: 0.7
+              })
+            );
+            diskMesh.position.set(rodX[key], -1.3 + stackIdx * 0.33, 0);
+            group.add(diskMesh);
+          });
+        });
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const cHanoiCode = `#include <stdio.h>
+
+void hanoi(int n, char src, char aux, char dst) {
+    if (n == 0) return;
+    hanoi(n - 1, src, dst, aux);
+    printf("Move disk %d from %c -> %c\\n", n, src, dst);
+    hanoi(n - 1, aux, src, dst);
+}
+
+int main() {
+    int disks = ${diskCount};
+    hanoi(disks, 'A', 'B', 'C');
+    return 0;
+}`;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 06</span>
+              <span>/</span>
+              <span className="text-amber-400">{topic.category} • Divide & Conquer</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <span className="text-amber-300">
+                Disks: <strong>{diskCount}</strong> | Min Moves (2ⁿ-1): <strong>{minOptimalMoves}</strong>
+              </span>
+              <span className="text-cyan-300">
+                Move: <strong>{moveIndex + 1}</strong> / {moveList.length}
+              </span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[340px] sm:h-[390px] cursor-grab active:cursor-grabbing" />
+
+            <div className="px-4 pb-3">
+              <div className="px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs">
+                {statusMsg.text}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    onClick={() => setIsPlaying((p) => !p)}
+                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 text-white font-semibold"
+                  >
+                    {isPlaying ? 'Pause' : 'Play Auto Solve'}
+                  </button>
+                  <button
+                    onClick={() => moveIndex > -1 && applyMoveStep(moveIndex - 1)}
+                    disabled={moveIndex < 0}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 disabled:opacity-40"
+                  >
+                    Prev Move
+                  </button>
+                  <button
+                    onClick={() => moveIndex + 1 < moveList.length && applyMoveStep(moveIndex + 1)}
+                    disabled={moveIndex + 1 >= moveList.length}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 disabled:opacity-40"
+                  >
+                    Next Move
+                  </button>
+                  <button
+                    onClick={() => resetPuzzleWithDisks(diskCount)}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 text-slate-300 border border-slate-800"
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                {/* Manual Rod Move Buttons */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Manual Move:</span>
+                  {['A', 'B', 'C'].map((rKey) => (
+                    <button
+                      key={rKey}
+                      onClick={() => handleManualRodClick(rKey)}
+                      className={`px-2.5 py-1 rounded-lg font-mono font-bold border ${
+                        manualSource === rKey
+                          ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      Rod {rKey}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Disk Selector 3..10 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-slate-400 mr-1">Disks (3–10):</span>
+                  {[3, 4, 5, 6, 7, 8, 9, 10].map((d) => (
+                    <button
+                      key={d}
+                      onClick={() => resetPuzzleWithDisks(d)}
+                      className={`px-2 py-0.5 rounded font-mono ${
+                        diskCount === d ? 'bg-amber-600 text-white font-bold' : 'bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-500">Speed:</span>
+                  {[0.5, 1, 2].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => setSimSpeed(spd)}
+                      className={`px-2 py-0.5 rounded font-mono ${
+                        simSpeed === spd ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-slate-950/90 border border-slate-800/90 p-4 font-mono text-xs">
+            <div className="text-amber-400 flex items-center gap-1.5 mb-2">
+              <Terminal className="w-3.5 h-3.5" />
+              RECURSIVE EXECUTION LOG
+            </div>
+            <div className="space-y-1 text-slate-300 max-h-24 overflow-y-auto">
+              {executionLog.map((e, i) => (
+                <div key={i} className="truncate">&gt; {e}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Disks (n)</div>
+                    <div className="text-base font-mono font-bold text-amber-400">{diskCount}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Min Moves (2ⁿ-1)</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">{minOptimalMoves}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Time Complexity</div>
+                    <div className="font-mono font-semibold text-rose-400">{topic.timeComplexity}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Auxiliary Stack</div>
+                    <div className="font-mono font-semibold text-indigo-400">{topic.spaceComplexity}</div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 font-mono space-y-1">
+                  <div>Rod A: [{rods.A.join(', ')}]</div>
+                  <div>Rod B: [{rods.B.join(', ')}]</div>
+                  <div>Rod C: [{rods.C.join(', ')}]</div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
+                  <h4 className="font-semibold text-amber-300 mb-1">Recursive Recurrence</h4>
+                  <p>
+                    <code>T(n) = 2T(n - 1) + 1 = 2ⁿ - 1</code>. Moving <code>n</code> disks requires moving <code>n - 1</code> disks to the auxiliary rod, moving disk <code>n</code> to destination, and moving <code>n - 1</code> onto disk <code>n</code>.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+                {cHanoiCode}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 07: REAL 3D SPARSE MATRIX SIMULATOR (2D Grid + Triplet COO + CSR)
+// ============================================================================
+const SparseMatrix3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const createSampleGrid = (r, c) => {
+    const g = Array.from({ length: r }, () => Array(c).fill(0));
+    if (r > 0 && c > 1) g[0][1] = 14;
+    if (r > 1 && c > 3) g[1][3] = 29;
+    if (r > 2 && c > 0) g[2][0] = 42;
+    if (r > 3 && c > 2) g[3][2] = 65;
+    return g;
+  };
+
+  const [rows, setRows] = useState(4);
+  const [cols, setCols] = useState(5);
+  const [grid, setGrid] = useState(() => createSampleGrid(4, 5));
+  const [selectedCell, setSelectedCell] = useState({ r: 0, c: 1 });
+  const [cellInput, setCellInput] = useState('14');
+  const [viewMode, setViewMode] = useState('2D'); // '2D' | 'TRIPLET' | 'CSR'
+  const [activeTab, setActiveTab] = useState('sandbox');
+  const [statusMsg, setStatusMsg] = useState(
+    'Sparse Matrix active (4×5). Click any cell to edit values and inspect Triplet/CSR compression.'
+  );
+
+  const metrics = useMemo(() => {
+    const triplets = [];
+    const csrValues = [];
+    const csrColIdx = [];
+    const csrRowPtr = [0];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const v = grid[r]?.[c] ?? 0;
+        if (v !== 0) {
+          triplets.push({ row: r, col: c, val: v });
+          csrValues.push(v);
+          csrColIdx.push(c);
+        }
+      }
+      csrRowPtr.push(csrValues.length);
+    }
+
+    const total = rows * cols;
+    const nnz = triplets.length;
+    const zeros = total - nnz;
+    const sparsity = total > 0 ? Math.round((zeros / total) * 100) : 0;
+    return { triplets, csrValues, csrColIdx, csrRowPtr, total, nnz, zeros, sparsity };
+  }, [grid, rows, cols]);
+
+  const handleResizeMatrix = (newR, newC) => {
+    setRows(newR);
+    setCols(newC);
+    setGrid(createSampleGrid(newR, newC));
+    setSelectedCell({ r: 0, c: 0 });
+    setCellInput('0');
+    setStatusMsg(`Resized Sparse Matrix to ${newR}×${newC}.`);
+  };
+
+  const handleSelectCell = (r, c) => {
+    setSelectedCell({ r, c });
+    setCellInput(String(grid[r][c]));
+  };
+
+  const handleUpdateCell = () => {
+    const num = Number(String(cellInput).trim());
+    if (!Number.isFinite(num)) return;
+    const copy = grid.map((rowArr) => [...rowArr]);
+    copy[selectedCell.r][selectedCell.c] = num;
+    setGrid(copy);
+    setStatusMsg(`Updated cell (${selectedCell.r}, ${selectedCell.c}) = ${num}.`);
+  };
+
+  const handleGenerateRandom = () => {
+    const g = Array.from({ length: rows }, () =>
+      Array.from({ length: cols }, () => (Math.random() < 0.25 ? Math.floor(Math.random() * 89) + 10 : 0))
+    );
+    setGrid(g);
+    setStatusMsg(`Generated random sparse ${rows}×${cols} matrix.`);
+  };
+
+  const handleClearMatrix = () => {
+    setGrid(Array.from({ length: rows }, () => Array(cols).fill(0)));
+    setStatusMsg('Cleared all matrix elements to 0 (100% sparsity).');
+  };
+
+  // Three.js 3D Sparse Matrix Pillars
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const sparseRef = useRef({ grid, rows, cols, selectedCell });
+
+  useEffect(() => {
+    sparseRef.current = { grid, rows, cols, selectedCell };
+  }, [grid, rows, cols, selectedCell]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 380;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 7.5, 8.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0x34d399, 1.5);
+    dir.position.set(5, 12, 8);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { grid: g, rows: R, cols: C, selectedCell: sel } = sparseRef.current;
+      const sig = JSON.stringify({ g, R, C, sel });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        const spacing = 1.15;
+        const startX = -((C - 1) * spacing) / 2;
+        const startZ = -((R - 1) * spacing) / 2;
+
+        for (let r = 0; r < R; r++) {
+          for (let c = 0; c < C; c++) {
+            const val = g[r]?.[c] ?? 0;
+            const isSel = sel.r === r && sel.c === c;
+            const isNonZero = val !== 0;
+            const h = isNonZero ? Math.min(2.6, 0.55 + Math.abs(val) * 0.022) : 0.16;
+            const colorHex = isSel ? 0xfbbf24 : isNonZero ? 0x10b981 : 0x1e293b;
+
+            const box = new THREE.Mesh(
+              new THREE.BoxGeometry(0.92, h, 0.92),
+              new THREE.MeshStandardMaterial({
+                color: colorHex,
+                emissive: colorHex,
+                emissiveIntensity: isSel ? 0.55 : isNonZero ? 0.35 : 0.08,
+                roughness: 0.25,
+                metalness: 0.7
+              })
+            );
+            box.position.set(startX + c * spacing, h / 2, startZ + r * spacing);
+            group.add(box);
+          }
+        }
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const cSparseCode = `#include <stdio.h>
+
+typedef struct { int row, col, val; } Triplet;
+
+int main() {
+    int mat[4][5] = {
+        {0, 14, 0, 0, 0},
+        {0, 0, 0, 29, 0},
+        {42, 0, 0, 0, 0},
+        {0, 0, 65, 0, 0}
+    };
+    Triplet compact[20];
+    int k = 0;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 5; j++)
+            if (mat[i][j] != 0)
+                compact[k++] = (Triplet){i, j, mat[i][j]};
+    printf("Non-zero entries stored: %d\\n", k);
+    return 0;
+}`;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 07</span>
+              <span>/</span>
+              <span className="text-emerald-400">{topic.category} • COO & CSR</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <div className="flex items-center gap-1.5">
+                {['2D', 'TRIPLET', 'CSR'].map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setViewMode(m)}
+                    className={`px-2.5 py-1 rounded-lg border font-semibold ${
+                      viewMode === m
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {m} View
+                  </button>
+                ))}
+              </div>
+              <span className="text-emerald-300">
+                NNZ: <strong>{metrics.nnz}</strong>/{metrics.total} | Sparsity: <strong>{metrics.sparsity}%</strong>
+              </span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[320px] sm:h-[360px] cursor-grab active:cursor-grabbing" />
+
+            {/* Interactive 2D Cell Editor Grid */}
+            <div className="px-4 pb-3 overflow-x-auto">
+              <div className="inline-grid gap-1.5 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                {grid.map((rowArr, r) => (
+                  <div key={r} className="flex gap-1.5">
+                    {rowArr.map((val, c) => {
+                      const isSel = selectedCell.r === r && selectedCell.c === c;
+                      return (
+                        <button
+                          key={c}
+                          onClick={() => handleSelectCell(r, c)}
+                          className={`w-11 h-8 rounded-lg font-mono text-xs border transition ${
+                            isSel
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200 font-bold'
+                              : val !== 0
+                              ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-bold'
+                              : 'bg-slate-950 border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {val}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-400 font-mono">
+                    Cell ({selectedCell.r},{selectedCell.c}):
+                  </span>
+                  <input
+                    type="number"
+                    value={cellInput}
+                    onChange={(e) => setCellInput(e.target.value)}
+                    className="w-20 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-white"
+                  />
+                  <button
+                    onClick={handleUpdateCell}
+                    className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold"
+                  >
+                    Set Value
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    [3, 4],
+                    [4, 5],
+                    [5, 6]
+                  ].map(([r, c]) => (
+                    <button
+                      key={`${r}x${c}`}
+                      onClick={() => handleResizeMatrix(r, c)}
+                      className={`px-2 py-1 rounded-lg font-mono border ${
+                        rows === r && cols === c
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {r}×{c}
+                    </button>
+                  ))}
+                  <button onClick={handleGenerateRandom} className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold">
+                    Random
+                  </button>
+                  <button onClick={handleClearMatrix} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="text-slate-400">{statusMsg}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'COO / CSR', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs overflow-y-auto max-h-[520px]">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Non-Zero (NNZ)</div>
+                    <div className="text-base font-mono font-bold text-emerald-400">{metrics.nnz}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Sparsity</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">{metrics.sparsity}%</div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 font-mono space-y-1">
+                  <div className="text-emerald-300 font-bold">TRIPLET (ROW, COL, VAL):</div>
+                  {metrics.triplets.length === 0 ? (
+                    <div className="text-slate-500">No non-zero entries</div>
+                  ) : (
+                    metrics.triplets.map((t, idx) => (
+                      <div key={idx} className="text-slate-300">
+                        [{idx}] → ({t.row}, {t.col}, {t.val})
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 font-mono space-y-1">
+                  <div className="text-cyan-300 font-bold">CSR ARRAYS:</div>
+                  <div>values: [{metrics.csrValues.join(', ')}]</div>
+                  <div>col_idx: [{metrics.csrColIdx.join(', ')}]</div>
+                  <div>row_ptr: [{metrics.csrRowPtr.join(', ')}]</div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                  <h4 className="font-semibold text-emerald-300 mb-1">Memory Compression</h4>
+                  <p>
+                    Matrices where most entries are <code>0</code> waste <strong>O(R × C)</strong> memory. Storing only non-zero entries via <strong>3-Tuple (COO)</strong> or <strong>Compressed Sparse Row (CSR)</strong> reduces memory to <strong>O(nnz)</strong>.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+                {cSparseCode}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 08: REAL 3D BINARY TREE SIMULATOR (Level-Order Insert & Deepest Delete)
+// ============================================================================
+const BinaryTree3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const [nodes, setNodes] = useState([10, 20, 30, 40, 50, 60, 70]);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [highlightIdx, setHighlightIdx] = useState(null);
+  const [insertInput, setInsertInput] = useState('80');
+  const [searchInput, setSearchInput] = useState('50');
+  const [statusMsg, setStatusMsg] = useState('Binary Tree active with 7 level-order nodes.');
+  const [activeTab, setActiveTab] = useState('sandbox');
+
+  const height = nodes.length === 0 ? 0 : Math.floor(Math.log2(nodes.length)) + 1;
+  const leafCount = nodes.length === 0 ? 0 : Math.ceil(nodes.length / 2);
+
+  const handleInsert = () => {
+    const val = Number(String(insertInput).trim());
+    if (!Number.isFinite(val)) return;
+    if (nodes.length >= 15) {
+      setStatusMsg('Max 15 nodes supported in 3D Binary Tree viewport.');
+      return;
+    }
+    const next = [...nodes, val];
+    setNodes(next);
+    setSelectedIdx(next.length - 1);
+    setHighlightIdx(next.length - 1);
+    setStatusMsg(`Inserted ${val} at next available level-order slot (index ${next.length - 1}).`);
+    setInsertInput(String(Math.floor(Math.random() * 90) + 10));
+    setTimeout(() => setHighlightIdx(null), 650);
+  };
+
+  const handleDeleteSelected = () => {
+    if (nodes.length === 0) return;
+    const targetIdx = Math.min(selectedIdx, nodes.length - 1);
+    const removedVal = nodes[targetIdx];
+    const copy = [...nodes];
+    copy[targetIdx] = copy[copy.length - 1];
+    copy.pop();
+    setNodes(copy);
+    setSelectedIdx(0);
+    setStatusMsg(`Deleted node ${removedVal} by replacing with deepest-rightmost node.`);
+  };
+
+  const handleSearch = () => {
+    const target = Number(String(searchInput).trim());
+    if (!Number.isFinite(target)) return;
+    const foundIdx = nodes.indexOf(target);
+    if (foundIdx === -1) {
+      setStatusMsg(`Node ${target} NOT FOUND in Binary Tree.`);
+      return;
+    }
+    setSelectedIdx(foundIdx);
+    setHighlightIdx(foundIdx);
+    setStatusMsg(`Found ${target} at level ${Math.floor(Math.log2(foundIdx + 1))} (index ${foundIdx}).`);
+    setTimeout(() => setHighlightIdx(null), 850);
+  };
+
+  const handleRandomTree = () => {
+    const len = Math.floor(Math.random() * 5) + 5;
+    const arr = Array.from({ length: len }, () => Math.floor(Math.random() * 89) + 10);
+    setNodes(arr);
+    setSelectedIdx(0);
+    setStatusMsg(`Generated random ${len}-node Binary Tree.`);
+  };
+
+  const handleReset = () => {
+    setNodes([10, 20, 30, 40, 50, 60, 70]);
+    setSelectedIdx(0);
+    setHighlightIdx(null);
+    setStatusMsg('Reset Binary Tree to [10, 20, 30, 40, 50, 60, 70].');
+  };
+
+  // Three.js Binary Tree Renderer
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const btRef = useRef({ nodes, selectedIdx, highlightIdx });
+
+  useEffect(() => {
+    btRef.current = { nodes, selectedIdx, highlightIdx };
+  }, [nodes, selectedIdx, highlightIdx]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 390;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 0.5, 13.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0x38bdf8, 1.5);
+    dir.position.set(6, 12, 10);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const makeLabel = (val, idx) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 220;
+      canvas.height = 110;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(6, 11, 25, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 200, 90, 16);
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 16px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`IDX ${idx}`, 110, 34);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 40px sans-serif';
+      ctx.fillText(String(val), 110, 82);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { nodes: arr, selectedIdx: sel, highlightIdx: hi } = btRef.current;
+      const sig = JSON.stringify({ arr, sel, hi });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        const coords = arr.map((_, i) => {
+          const lvl = Math.floor(Math.log2(i + 1));
+          const posInLvl = i - (Math.pow(2, lvl) - 1);
+          const countInLvl = Math.pow(2, lvl);
+          const span = 8.4 / countInLvl;
+          const x = -4.2 + span * (posInLvl + 0.5);
+          const y = 2.4 - lvl * 1.95;
+          return new THREE.Vector3(x, y, 0);
+        });
+
+        arr.forEach((_, i) => {
+          const left = 2 * i + 1;
+          const right = 2 * i + 2;
+          [left, right].forEach((childIdx) => {
+            if (childIdx < arr.length) {
+              const dirVec = new THREE.Vector3().subVectors(coords[childIdx], coords[i]);
+              const mid = new THREE.Vector3().addVectors(coords[i], coords[childIdx]).multiplyScalar(0.5);
+              const cyl = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.05, 0.05, dirVec.length(), 10),
+                new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.3 })
+              );
+              cyl.position.copy(mid);
+              cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec.clone().normalize());
+              group.add(cyl);
+            }
+          });
+        });
+
+        arr.forEach((val, i) => {
+          const hex = i === hi ? 0xf43f5e : i === sel ? 0xfbbf24 : i === 0 ? 0x06b6d4 : 0x6366f1;
+          const sphere = new THREE.Mesh(
+            new THREE.SphereGeometry(0.48, 24, 24),
+            new THREE.MeshStandardMaterial({
+              color: hex,
+              emissive: hex,
+              emissiveIntensity: 0.38,
+              roughness: 0.22,
+              metalness: 0.72
+            })
+          );
+          sphere.position.copy(coords[i]);
+          group.add(sphere);
+
+          const sprite = new THREE.Sprite(
+            new THREE.SpriteMaterial({ map: makeLabel(val, i), transparent: true })
+          );
+          sprite.scale.set(1.35, 0.68, 1);
+          sprite.position.set(coords[i].x, coords[i].y + 0.85, 0.1);
+          group.add(sprite);
+        });
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  const parentIdx = selectedIdx > 0 ? Math.floor((selectedIdx - 1) / 2) : null;
+  const leftChildIdx = 2 * selectedIdx + 1 < nodes.length ? 2 * selectedIdx + 1 : null;
+  const rightChildIdx = 2 * selectedIdx + 2 < nodes.length ? 2 * selectedIdx + 2 : null;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 08</span>
+              <span>/</span>
+              <span className="text-sky-400">{topic.category}</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <span className="text-sky-300">
+                Nodes: <strong>{nodes.length}</strong> | Height: <strong>{height}</strong> | Leaves: <strong>{leafCount}</strong>
+              </span>
+              <span className="text-amber-300">Selected: {nodes[selectedIdx] ?? 'None'}</span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[350px] sm:h-[390px] cursor-grab active:cursor-grabbing" />
+
+            <div className="px-4 pb-3">
+              <div className="px-3.5 py-2 rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-200 text-xs">
+                {statusMsg}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  value={insertInput}
+                  onChange={(e) => setInsertInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleInsert} className="px-3 py-1.5 rounded-xl bg-cyan-600 text-white font-semibold">
+                  Insert Node
+                </button>
+                <button onClick={handleDeleteSelected} className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-semibold">
+                  Delete Selected
+                </button>
+                <input
+                  type="number"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleSearch} className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold">
+                  Search Node
+                </button>
+                <button onClick={handleRandomTree} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-semibold">
+                  Random Tree
+                </button>
+                <button onClick={handleReset} className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 border border-slate-700">
+                  Reset
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 font-mono space-y-1">
+                  <div>Selected: <strong className="text-amber-300">{nodes[selectedIdx] ?? 'NULL'}</strong></div>
+                  <div>Parent: {parentIdx !== null ? nodes[parentIdx] : 'NULL'}</div>
+                  <div>Left Child: {leftChildIdx !== null ? nodes[leftChildIdx] : 'NULL'}</div>
+                  <div>Right Child: {rightChildIdx !== null ? nodes[rightChildIdx] : 'NULL'}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 font-mono text-cyan-300">
+                  Array Repr: [{nodes.join(', ')}]
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25">
+                  <h4 className="font-semibold text-sky-300 mb-1">Binary Tree Properties</h4>
+                  <p>
+                    Each parent has at most 2 children (<code>left</code> and <code>right</code>). Level <code>k</code> holds up to <code>2ᵏ</code> nodes, and a complete binary tree maps cleanly to a 0-indexed array (<code>2i+1</code>, <code>2i+2</code>).
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+{`typedef struct Node {
+    int data;
+    struct Node *left, *right;
+} Node;`}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// MODULE 09: REAL 3D BINARY SEARCH TREE (BST) SIMULATOR
+// ============================================================================
+const BinarySearchTree3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
+  const nextId = useRef(1);
+  const insertBst = (node, val) => {
+    if (!node) return { id: nextId.current++, value: val, left: null, right: null };
+    if (val < node.value) node.left = insertBst(node.left, val);
+    else if (val > node.value) node.right = insertBst(node.right, val);
+    return node;
+  };
+
+  const buildInitialBst = (vals) => {
+    nextId.current = 1;
+    let r = null;
+    vals.forEach((v) => {
+      r = insertBst(r, v);
+    });
+    return r;
+  };
+
+  const cloneBst = (n) =>
+    n ? { id: n.id, value: n.value, left: cloneBst(n.left), right: cloneBst(n.right) } : null;
+
+  const [root, setRoot] = useState(() => buildInitialBst([50, 30, 70, 20, 40, 60, 80]));
+  const [insertInput, setInsertInput] = useState('35');
+  const [deleteInput, setDeleteInput] = useState('30');
+  const [searchInput, setSearchInput] = useState('60');
+  const [highlightId, setHighlightId] = useState(null);
+  const [statusMsg, setStatusMsg] = useState('BST invariant active: Left < Root < Right.');
+  const [activeTab, setActiveTab] = useState('sandbox');
+
+  const bstLayout = useMemo(() => {
+    const layoutNodes = [];
+    const edges = [];
+    if (!root) return { layoutNodes, edges, count: 0, height: 0, min: null, max: null };
+
+    const getH = (n) => (n ? 1 + Math.max(getH(n.left), getH(n.right)) : 0);
+    const height = getH(root);
+
+    const walk = (n, depth, x, spread) => {
+      if (!n) return;
+      const y = (height - 1) * 1.15 - depth * 2.2;
+      if (n.left) {
+        edges.push({ x1: x, y1: y, x2: x - spread, y2: y - 2.2 });
+        walk(n.left, depth + 1, x - spread, Math.max(0.9, spread * 0.52));
+      }
+      if (n.right) {
+        edges.push({ x1: x, y1: y, x2: x + spread, y2: y - 2.2 });
+        walk(n.right, depth + 1, x + spread, Math.max(0.9, spread * 0.52));
+      }
+      layoutNodes.push({ id: n.id, value: n.value, x, y, level: depth });
+    };
+
+    walk(root, 0, 0, Math.min(7.2, Math.pow(2, height - 1) * 0.85));
+    let mn = root;
+    while (mn.left) mn = mn.left;
+    let mx = root;
+    while (mx.right) mx = mx.right;
+
+    return { layoutNodes, edges, count: layoutNodes.length, height, min: mn.value, max: mx.value };
+  }, [root]);
+
+  const handleInsert = () => {
+    const val = Number(String(insertInput).trim());
+    if (!Number.isFinite(val)) return;
+    const copy = cloneBst(root);
+    const updated = insertBst(copy, val);
+    setRoot(updated);
+    setStatusMsg(`Inserted ${val} preserving BST ordering (Left < Parent < Right).`);
+    setInsertInput(String(Math.floor(Math.random() * 89) + 10));
+  };
+
+  const handleDelete = () => {
+    const key = Number(String(deleteInput).trim());
+    if (!Number.isFinite(key) || !root) return;
+    const delRec = (n, k) => {
+      if (!n) return null;
+      if (k < n.value) n.left = delRec(n.left, k);
+      else if (k > n.value) n.right = delRec(n.right, k);
+      else {
+        if (!n.left) return n.right;
+        if (!n.right) return n.left;
+        let succ = n.right;
+        while (succ.left) succ = succ.left;
+        n.value = succ.value;
+        n.right = delRec(n.right, succ.value);
+      }
+      return n;
+    };
+    setRoot(delRec(cloneBst(root), key));
+    setStatusMsg(`Deleted ${key} from BST.`);
+  };
+
+  const handleSearch = () => {
+    const target = Number(String(searchInput).trim());
+    if (!Number.isFinite(target) || !root) return;
+    let curr = root;
+    let steps = 0;
+    while (curr) {
+      steps += 1;
+      if (curr.value === target) {
+        setHighlightId(curr.id);
+        setStatusMsg(`Found ${target} in ${steps} BST comparison(s)!`);
+        setTimeout(() => setHighlightId(null), 900);
+        return;
+      }
+      curr = target < curr.value ? curr.left : curr.right;
+    }
+    setStatusMsg(`${target} NOT FOUND after ${steps} comparison(s).`);
+  };
+
+  const handleRandomBst = () => {
+    const vals = Array.from(
+      new Set(Array.from({ length: 8 }, () => Math.floor(Math.random() * 89) + 10))
+    );
+    setRoot(buildInitialBst(vals));
+    setStatusMsg(`Generated random BST from [${vals.join(', ')}].`);
+  };
+
+  const handleReset = () => {
+    setRoot(buildInitialBst([50, 30, 70, 20, 40, 60, 80]));
+    setHighlightId(null);
+    setStatusMsg('Reset BST to [50, 30, 70, 20, 40, 60, 80].');
+  };
+
+  // Three.js BST Scene
+  const threeReady = useThreeEngine();
+  const mountRef = useRef(null);
+  const bstRef = useRef({ bstLayout, highlightId });
+
+  useEffect(() => {
+    bstRef.current = { bstLayout, highlightId };
+  }, [bstLayout, highlightId]);
+
+  useEffect(() => {
+    if (!threeReady || !mountRef.current || !window.THREE) return;
+    const THREE = window.THREE;
+    const container = mountRef.current;
+    const width = container.clientWidth || 640;
+    const height = container.clientHeight || 390;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
+    camera.position.set(0, 0.4, 13.8);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    let controls = null;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+    }
+
+    scene.add(new THREE.AmbientLight(0x94a3b8, 0.95));
+    const dir = new THREE.DirectionalLight(0x818cf8, 1.5);
+    dir.position.set(6, 12, 10);
+    scene.add(dir);
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const makeBstTex = (val) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 200;
+      canvas.height = 100;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(6, 11, 25, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 180, 80, 16);
+      ctx.fill();
+      ctx.strokeStyle = '#818cf8';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 42px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(val), 100, 66);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w && h) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    let animId;
+    let lastSig = '';
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const { bstLayout: lay, highlightId: hi } = bstRef.current;
+      const sig = JSON.stringify({ lay, hi });
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (group.children.length > 0) group.remove(group.children[0]);
+
+        lay.edges.forEach((e) => {
+          const s = new THREE.Vector3(e.x1, e.y1, 0);
+          const d = new THREE.Vector3(e.x2, e.y2, 0);
+          const dirVec = new THREE.Vector3().subVectors(d, s);
+          const mid = new THREE.Vector3().addVectors(s, d).multiplyScalar(0.5);
+          const cyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.05, 0.05, dirVec.length(), 10),
+            new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.3 })
+          );
+          cyl.position.copy(mid);
+          cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec.clone().normalize());
+          group.add(cyl);
+        });
+
+        lay.layoutNodes.forEach((n) => {
+          const hex = n.id === hi ? 0xf43f5e : n.level === 0 ? 0x06b6d4 : 0x6366f1;
+          const sphere = new THREE.Mesh(
+            new THREE.SphereGeometry(0.48, 24, 24),
+            new THREE.MeshStandardMaterial({
+              color: hex,
+              emissive: hex,
+              emissiveIntensity: 0.38,
+              roughness: 0.22,
+              metalness: 0.72
+            })
+          );
+          sphere.position.set(n.x, n.y, 0);
+          group.add(sphere);
+
+          const sprite = new THREE.Sprite(
+            new THREE.SpriteMaterial({ map: makeBstTex(n.value), transparent: true })
+          );
+          sprite.scale.set(1.3, 0.65, 1);
+          sprite.position.set(n.x, n.y + 0.85, 0.1);
+          group.add(sprite);
+        });
+      }
+
+      if (controls) controls.update();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', handleResize);
+      if (controls) controls.dispose();
+      renderer.dispose();
+    };
+  }, [threeReady]);
+
+  const currentIndex = DSA_TOPICS.findIndex((t) => t.id === topic.id);
+  const prevTopic = DSA_TOPICS[(currentIndex - 1 + DSA_TOPICS.length) % DSA_TOPICS.length];
+  const nextTopic = DSA_TOPICS[(currentIndex + 1) % DSA_TOPICS.length];
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/50 border border-slate-800/80 backdrop-blur-xl p-4 rounded-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 text-sm font-medium border border-slate-700/60 transition"
+          >
+            <ChevronLeft className="w-4 h-4 text-cyan-400" />
+            Dashboard
+          </button>
+          <div className="h-5 w-[1px] bg-slate-700/70" />
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Module 09</span>
+              <span>/</span>
+              <span className="text-blue-400">{topic.category}</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              {topic.title} — 3D Interactive Lab
+              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${topic.badgeColor}`}>
+                {topic.difficulty}
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <button
+          onClick={() => onToggleComplete(topic.id)}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            progress === 100
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-slate-800/90 border-slate-700 text-slate-300'
+          }`}
+        >
+          {progress === 100 ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4 text-slate-400" />}
+          {progress === 100 ? 'Mastered (100%)' : `Mark Complete (${progress}%)`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="rounded-2xl bg-[#070B19]/95 border border-indigo-500/25 overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 text-xs font-mono">
+              <span className="text-blue-300">
+                Min: <strong>{bstLayout.min ?? 'NULL'}</strong> | Max: <strong>{bstLayout.max ?? 'NULL'}</strong>
+              </span>
+              <span className="text-slate-400">
+                Nodes: {bstLayout.count} | Height: {bstLayout.height}
+              </span>
+            </div>
+
+            <div ref={mountRef} className="w-full h-[350px] sm:h-[390px] cursor-grab active:cursor-grabbing" />
+
+            <div className="px-4 pb-3">
+              <div className="px-3.5 py-2 rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-200 text-xs">
+                {statusMsg}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border-t border-slate-800/90 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  value={insertInput}
+                  onChange={(e) => setInsertInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleInsert} className="px-3 py-1.5 rounded-xl bg-cyan-600 text-white font-semibold">
+                  Insert
+                </button>
+                <input
+                  type="number"
+                  value={deleteInput}
+                  onChange={(e) => setDeleteInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleDelete} className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-semibold">
+                  Delete
+                </button>
+                <input
+                  type="number"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white"
+                />
+                <button onClick={handleSearch} className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold">
+                  Search
+                </button>
+                <button onClick={handleRandomBst} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-semibold">
+                  Random BST
+                </button>
+                <button onClick={handleReset} className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 border border-slate-700">
+                  Reset
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 backdrop-blur-xl p-5 flex-1 flex flex-col">
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800/80 mb-5">
+              {[
+                { id: 'sandbox', label: 'Telemetry', icon: Sliders },
+                { id: 'theory', label: 'Concepts', icon: BookOpen },
+                { id: 'code', label: 'C Code', icon: Code2 }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'sandbox' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Minimum Key</div>
+                    <div className="text-base font-mono font-bold text-cyan-400">{bstLayout.min ?? 'NULL'}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Maximum Key</div>
+                    <div className="text-base font-mono font-bold text-purple-400">{bstLayout.max ?? 'NULL'}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Avg Complexity</div>
+                    <div className="font-mono font-semibold text-emerald-400">{topic.timeComplexity}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <div className="text-slate-500">Space Complexity</div>
+                    <div className="font-mono font-semibold text-indigo-400">{topic.spaceComplexity}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'theory' && (
+              <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+                <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/25">
+                  <h4 className="font-semibold text-blue-300 mb-1">BST Ordering Invariant</h4>
+                  <p>
+                    Every node key is strictly greater than all keys in its left subtree and smaller than all keys in its right subtree. An Inorder traversal yields keys in ascending sorted order.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'code' && (
+              <pre className="flex-1 p-3 rounded-xl bg-[#040711] border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-auto leading-relaxed">
+{`Node* searchBST(Node* root, int key) {
+    if (!root || root->data == key) return root;
+    return (key < root->data) ? searchBST(root->left, key) : searchBST(root->right, key);
+}`}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          onClick={() => onSelectTopic(prevTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center gap-3 text-left"
+        >
+          <ChevronLeft className="w-5 h-5 text-cyan-400" />
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Previous Module</div>
+            <div className="text-sm font-semibold text-white">{prevTopic.title}</div>
+          </div>
+        </button>
+        <button
+          onClick={() => onSelectTopic(nextTopic.id)}
+          className="p-4 rounded-2xl bg-slate-900/50 hover:bg-slate-800/70 border border-slate-800 transition flex items-center justify-end gap-3 text-right"
+        >
+          <div>
+            <div className="text-[11px] uppercase text-slate-500">Next Module</div>
+            <div className="text-sm font-semibold text-white">{nextTopic.title}</div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-cyan-400" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
 // REAL 3D AVL TREE SIMULATOR (Module 10: Self-Balancing Tree + LL/RR/LR/RL)
 // ============================================================================
 const AvlTree3DSimulator = ({ topic, progress, onToggleComplete, onBack, onSelectTopic }) => {
